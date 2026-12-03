@@ -31,6 +31,8 @@ class FixData:
     # The bus refused us (limit) or became unreachable after it had worked:
     # both mean the connection count can no longer be trusted to be healthy.
     dbus_lost: bool
+    # The bus exists but has never answered: health cannot be determined.
+    dbus_unknown: bool
 
 
 class FixCoordinator(DataUpdateCoordinator[FixData]):
@@ -43,12 +45,15 @@ class FixCoordinator(DataUpdateCoordinator[FixData]):
     async def _async_update_data(self) -> FixData:
         process = same_user = None
         error = None
-        lost = False
+        lost = unknown = False
         try:
             sample = await self.counter.async_sample()
         except DbusUnavailable as err:
             error = str(err)
-            lost = isinstance(err, DbusLimitReached) or self._had_sample
+            if isinstance(err, DbusLimitReached):
+                lost = True
+            elif not err.no_bus:
+                lost, unknown = self._had_sample, not self._had_sample
             _LOGGER.debug("Cannot count D-Bus connections: %s", err)
         else:
             self._had_sample = True
@@ -62,6 +67,7 @@ class FixCoordinator(DataUpdateCoordinator[FixData]):
             dbus_same_user=same_user,
             dbus_error=error,
             dbus_lost=lost,
+            dbus_unknown=unknown,
         )
 
     async def async_shutdown(self) -> None:

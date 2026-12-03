@@ -73,13 +73,27 @@ def test_apply_is_idempotent_and_removable(hk_patch) -> None:
     assert not hk_patch.is_applied()
 
 
+def _buggy(hk_patch):
+    (source,) = hk_patch.BUGGY_SOURCES
+    return source
+
+
 def test_changed_source_is_not_patched(hk_patch) -> None:
-    (prints,) = hk_patch.BUGGY_SOURCES
-    changed = (*prints[:3], "0" * 64)
-    with patch.object(hk_patch, "BUGGY_SOURCES", {changed: "test"}):
+    source = _buggy(hk_patch)
+    changed = hk_patch.VerifiedSource("test", source.versions, {**source.methods, "BleDiscovery._close": "0" * 64})
+    with patch.object(hk_patch, "BUGGY_SOURCES", [changed]):
         result = hk_patch.apply()
     assert result.status is hk_patch.PatchStatus.UNSUPPORTED
     assert "BleDiscovery._close" in result.reason
+    assert not hk_patch.is_applied()
+
+
+def test_unknown_version_with_same_source_is_not_patched(hk_patch) -> None:
+    with patch.object(hk_patch.importlib.metadata, "version", return_value="4.0.2"):
+        result = hk_patch.apply()
+    assert result.status is hk_patch.PatchStatus.UNSUPPORTED
+    assert "4.0.2" in result.reason
+    assert "same source, new version" in result.reason
     assert not hk_patch.is_applied()
 
 
@@ -88,18 +102,30 @@ def test_missing_method_is_unsupported(hk_patch, monkeypatch) -> None:
     result = hk_patch.apply()
     assert result.status is hk_patch.PatchStatus.UNSUPPORTED
     assert "unexpected layout" in result.reason
+    assert "BleDiscovery._close" in result.reason
     assert not hk_patch.is_applied()
 
 
 def test_verified_fixed_source_is_already_fixed(hk_patch) -> None:
-    (prints,) = hk_patch.BUGGY_SOURCES
-    with (
-        patch.object(hk_patch, "BUGGY_SOURCES", {}),
-        patch.object(hk_patch, "FIXED_SOURCES", {prints: "pretend fixed"}),
-    ):
+    source = _buggy(hk_patch)
+    fixed = hk_patch.VerifiedSource("pretend fixed", source.versions, source.methods)
+    with patch.object(hk_patch, "BUGGY_SOURCES", []), patch.object(hk_patch, "FIXED_SOURCES", [fixed]):
         result = hk_patch.apply()
     assert result.status is hk_patch.PatchStatus.ALREADY_FIXED
     assert not hk_patch.is_applied()
+
+
+def test_fixed_source_requires_its_helpers(hk_patch) -> None:
+    """A fixed signature whose release helper is missing/changed does not match."""
+    source = _buggy(hk_patch)
+    fixed = hk_patch.VerifiedSource(
+        "pretend fixed",
+        source.versions,
+        {**source.methods, "BlePairing._async_release_stale_client": "0" * 64},
+    )
+    with patch.object(hk_patch, "BUGGY_SOURCES", []), patch.object(hk_patch, "FIXED_SOURCES", [fixed]):
+        result = hk_patch.apply()
+    assert result.status is hk_patch.PatchStatus.UNSUPPORTED
 
 
 async def _fixed_close_while_locked(self) -> None:

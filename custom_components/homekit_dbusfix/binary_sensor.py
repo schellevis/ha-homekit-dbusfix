@@ -37,8 +37,12 @@ class FixProblemSensor(FixEntity, BinarySensorEntity):
         return None
 
     @property
-    def is_on(self) -> bool:
-        return self._problem() is not None
+    def is_on(self) -> bool | None:
+        if self._problem() is not None:
+            return True
+        if self.coordinator.data.dbus_unknown:
+            return None  # the bus exists but never answered: can't tell
+        return False
 
     @property
     def extra_state_attributes(self) -> dict:

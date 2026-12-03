@@ -29,16 +29,18 @@ The integration adds one service device, *HomeKit BLE D-Bus leak fix*, with:
 | `binary_sensor.homekit_ble_d_bus_leak_fix_status` (problem) | **OK** when the fix is active and D-Bus usage is healthy. **Problem** when the patch is not applied (unverified aiohomekit), when Home Assistant's user holds ≥ 200 system D-Bus connections (dbus-daemon's default per-user limit is 256), or when the system bus refuses or stops answering after it had worked (typically: limit reached). The `problem` attribute says which. |
 | `sensor` **D-Bus connections** | System D-Bus connections held by the Home Assistant process, polled every 5 minutes. With the leak this keeps rising; with the fix it stays flat (typically a handful). |
 | `sensor` **D-Bus connections of user** | Same, for every process running as Home Assistant's user (on HA OS: root). This is what the per-user limit applies to. |
-| `sensor` **Stale clients released** | How often (since HA started) the patch called `disconnect()` on a client the accessory had already dropped. Each one that was a local BlueZ client would have leaked a D-Bus connection without the fix; clients on Bluetooth proxies are counted too, so treat it as an activity indicator. |
+| `sensor` **Stale clients released** | Cleanup attempts since HA started: how often the patch called `disconnect()` on a client that was no longer connected (the calls aiohomekit skips without the fix). An activity indicator, not an exact leak count: clients on Bluetooth proxies and clients aiohomekit had already disconnected itself are counted too. |
 | `sensor` **Patch status** (diagnostic) | `patched`, `already_fixed` or `unsupported`, with the aiohomekit version and reason as attributes. |
 
 The counts come from dbus-daemon itself (`ListNames` + `GetConnectionCredentials`),
 compared with the process ID and user ID that dbus-daemon reports for the
 integration's own query connection. That works inside containers (HA OS,
 Docker) too. The query uses one persistent connection, which is not counted;
-a sample is bounded to 30 seconds. If the system bus can't be reached at all
-(no Bluetooth via BlueZ), the count sensors are unavailable and the status
-stays OK.
+a sample is bounded to 30 seconds. If there is no system bus at all (no
+socket), the count sensors are unavailable and the status stays OK. If the bus
+exists but has never answered since startup, the status is *unknown*; if it
+stops answering after it had worked, or reports `LimitsExceeded`, the status
+is *Problem*.
 
 A useful automation: notify when `binary_sensor.homekit_ble_d_bus_leak_fix_status` turns on.
 
@@ -84,10 +86,12 @@ re-enable it under Actions when you get that email. To add a version:
 1. Diff `aiohomekit/controller/ble/pairing.py` and `discovery.py` against the
    previous version. If `_ensure_connected`, `_close_while_locked` or `_close`
    changed, re-check the patched copies in `patch.py`.
-2. If the methods are still buggy and the patch still fits, add the
-   fingerprints to `BUGGY_SOURCES`. If upstream contains the **complete** fix
-   (both close paths and both stale-client replacements), add them to
-   `FIXED_SOURCES` instead. Compute them with:
+2. If the methods are still buggy and the patch still fits, add the version
+   (and the fingerprints, if they changed) to `BUGGY_SOURCES`; a new version is
+   never patched automatically, even with identical methods. If upstream
+   contains the **complete** fix (both close paths, both stale-client
+   replacements and the helpers they call), add a `FIXED_SOURCES` entry
+   instead, fingerprinting those helpers too. Compute fingerprints with:
    ```sh
    pip install aiohomekit==X.Y.Z
    python -c "import hashlib,inspect,textwrap; from aiohomekit.controller.ble.pairing import BlePairing as P; from aiohomekit.controller.ble.discovery import BleDiscovery as D

@@ -51,7 +51,7 @@ async def test_unsupported_version_raises_repair_issue(hass: HomeAssistant) -> N
     entry = MockConfigEntry(domain=DOMAIN)
     entry.add_to_hass(hass)
 
-    with patch.object(hk_patch, "BUGGY_SOURCES", {}):
+    with patch.object(hk_patch, "BUGGY_SOURCES", []):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
@@ -114,7 +114,7 @@ async def test_problem_when_user_connections_pile_up(hass: HomeAssistant) -> Non
 
 
 async def test_problem_when_patch_not_applied(hass: HomeAssistant) -> None:
-    with patch.object(hk_patch, "BUGGY_SOURCES", {}):
+    with patch.object(hk_patch, "BUGGY_SOURCES", []):
         entry = await _setup(hass, DbusSample(process=7, same_user=7))
     status = _state(hass, "binary_sensor", entry, "status")
     assert status.state == "on"
@@ -124,11 +124,17 @@ async def test_problem_when_patch_not_applied(hass: HomeAssistant) -> None:
 
 
 async def test_without_system_bus_count_is_unavailable_but_ok(hass: HomeAssistant) -> None:
-    entry = await _setup(hass, DbusUnavailable("no bus"))
+    entry = await _setup(hass, DbusUnavailable("no bus", no_bus=True))
     assert _state(hass, "sensor", entry, "dbus_connections").state == "unavailable"
     status = _state(hass, "binary_sensor", entry, "status")
     assert status.state == "off"
     assert status.attributes["dbus_error"] == "no bus"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_unknown_when_bus_never_answered(hass: HomeAssistant) -> None:
+    entry = await _setup(hass, DbusUnavailable("EOFError()"))
+    assert _state(hass, "binary_sensor", entry, "status").state == "unknown"
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 

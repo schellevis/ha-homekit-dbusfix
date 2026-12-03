@@ -44,35 +44,57 @@ from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
 
-METHODS = (
-    ("pairing", "BlePairing", "_ensure_connected"),
-    ("pairing", "BlePairing", "_close_while_locked"),
-    ("discovery", "BleDiscovery", "_ensure_connected"),
-    ("discovery", "BleDiscovery", "_close"),
+# Methods the patch relies on (it replaces or wraps around these).
+PATCHED_METHODS = (
+    "BlePairing._ensure_connected",
+    "BlePairing._close_while_locked",
+    "BleDiscovery._ensure_connected",
+    "BleDiscovery._close",
 )
 
-# SHA-256 of the dedented source of each method in METHODS, in that order.
-# Buggy sources this patch was verified against (add only after reviewing the
-# diff of pairing.py/discovery.py; see README).
-BUGGY_SOURCES: dict[tuple[str, ...], str] = {
-    (
-        "c10e41634b18f84e20a78e8755ab493b0174168c1fb933eec754823757d31ad2",
-        "e51b0068327a8b27a1236af4bc8e4695a9ac990691dfdd0ec6145a2aa56a30e3",
-        "dce132b2b4a3db3e3cedad3e7669c2503b19ea647d6342ddd594f24b04057a2e",
-        "95c5495891bd357064a1757fe4f4091af4617fa59c382f0a175800d8d107e690",
-    ): "aiohomekit 4.0.0 / 4.0.1",
-}
 
-# Sources verified to contain the complete fix. Only these produce
-# ALREADY_FIXED (which tells users they can remove this integration).
-FIXED_SOURCES: dict[tuple[str, ...], str] = {
-    (
-        "89e951d8308e2badef1db6bff0ded21232a0cf9d1d7264bb53698df2be2359dc",
-        "480e2f7e19926493da76e5916d4229b579a38574f8cdebf89356c88656b26cd1",
-        "21dbd98936d50e05397326587da7491bfb08730c74bb5ce88d67bcf5fab6b77c",
-        "5ff076eb5dc11bca9ff395bb3ee0b0669395ba2466394e8e847e92c21b092186",
-    ): "schellevis/aiohomekit fork with c4faacb",
-}
+@dataclass(frozen=True)
+class VerifiedSource:
+    label: str
+    versions: frozenset[str]
+    # "Class.method" -> SHA-256 of its dedented source
+    methods: dict[str, str]
+
+
+# Buggy releases this patch was verified against. Both the version and the
+# source of every method in PATCHED_METHODS must match: a new release with
+# unchanged methods may still have changed what they call. Add entries only
+# after reviewing the diff of pairing.py/discovery.py (see README).
+BUGGY_SOURCES: list[VerifiedSource] = [
+    VerifiedSource(
+        "aiohomekit 4.0.0 / 4.0.1",
+        frozenset({"4.0.0", "4.0.1"}),
+        {
+            "BlePairing._ensure_connected": "c10e41634b18f84e20a78e8755ab493b0174168c1fb933eec754823757d31ad2",
+            "BlePairing._close_while_locked": "e51b0068327a8b27a1236af4bc8e4695a9ac990691dfdd0ec6145a2aa56a30e3",
+            "BleDiscovery._ensure_connected": "dce132b2b4a3db3e3cedad3e7669c2503b19ea647d6342ddd594f24b04057a2e",
+            "BleDiscovery._close": "95c5495891bd357064a1757fe4f4091af4617fa59c382f0a175800d8d107e690",
+        },
+    ),
+]
+
+# Sources verified to contain the complete fix, including the helpers that do
+# the actual release. Only these produce ALREADY_FIXED (which tells users they
+# can remove this integration).
+FIXED_SOURCES: list[VerifiedSource] = [
+    VerifiedSource(
+        "schellevis/aiohomekit fork with c4faacb",
+        frozenset({"4.0.1"}),
+        {
+            "BlePairing._ensure_connected": "89e951d8308e2badef1db6bff0ded21232a0cf9d1d7264bb53698df2be2359dc",
+            "BlePairing._close_while_locked": "480e2f7e19926493da76e5916d4229b579a38574f8cdebf89356c88656b26cd1",
+            "BlePairing._async_release_stale_client": "aab5cf983a744200c905cdce9369ae6a39fad08c026903c45bf1c041f264d0dc",
+            "BleDiscovery._ensure_connected": "21dbd98936d50e05397326587da7491bfb08730c74bb5ce88d67bcf5fab6b77c",
+            "BleDiscovery._close": "5ff076eb5dc11bca9ff395bb3ee0b0669395ba2466394e8e847e92c21b092186",
+            "BleDiscovery._close_while_locked": "f6d3a8df940d4beb0e58155986dd87650d6c9250ab5692cdbccce244b10b04d2",
+        },
+    ),
+]
 
 # The bug: disconnect() is skipped when the client is no longer connected.
 _BUGGY_PATTERN = "not self.client.is_connected"
@@ -104,11 +126,10 @@ _state = _State()
 
 @dataclass
 class Stats:
-    # Stale clients (already disconnected by the accessory, or replaced while
-    # disconnected) on which the patch called disconnect(). Without the patch
-    # each of these that was a local BlueZ client would have leaked one system
-    # D-Bus connection. Clients on Bluetooth proxies and clients that were
-    # already disconnected explicitly are counted too.
+    # Cleanup attempts: disconnect() calls the patch made on clients that were
+    # no longer connected (the calls unpatched aiohomekit skips). An activity
+    # indicator, not an exact leak count: clients on Bluetooth proxies and
+    # clients aiohomekit had already disconnected itself are counted too.
     stale_clients_released: int = 0
 
 
@@ -124,6 +145,10 @@ def is_applied() -> bool:
     return bool(_state.originals)
 
 
+def _matches(source: VerifiedSource, version: str, fingerprint: Any) -> bool:
+    return version in source.versions and all(fingerprint(name) == digest for name, digest in source.methods.items())
+
+
 def check() -> PatchResult:
     """Decide whether the installed aiohomekit can (and needs to) be patched.
 
@@ -137,29 +162,48 @@ def check() -> PatchResult:
     except Exception as err:  # noqa: BLE001 - anything here means "do not touch"
         return PatchResult(PatchStatus.UNSUPPORTED, None, f"cannot import aiohomekit BLE: {err!r}")
 
-    modules = {"pairing": pairing, "discovery": discovery}
-    try:
-        funcs = [getattr(getattr(modules[mod], cls), meth) for mod, cls, meth in METHODS]
-        prints = tuple(_fingerprint(func) for func in funcs)
-        pairing_close_source = inspect.getsource(funcs[1])
-    except Exception as err:  # noqa: BLE001 - renamed classes/methods, missing source
-        return PatchResult(PatchStatus.UNSUPPORTED, version, f"aiohomekit {version} has an unexpected layout: {err!r}")
+    classes = {
+        "BlePairing": getattr(pairing, "BlePairing", None),
+        "BleDiscovery": getattr(discovery, "BleDiscovery", None),
+    }
+    cache: dict[str, str | None] = {}
 
-    if prints in FIXED_SOURCES:
-        return PatchResult(PatchStatus.ALREADY_FIXED, version, f"verified fixed source ({FIXED_SOURCES[prints]})")
-    if prints in BUGGY_SOURCES:
-        return PatchResult(PatchStatus.PATCHED, version)
-    if _BUGGY_PATTERN not in pairing_close_source:
+    def fingerprint(name: str) -> str | None:
+        """SHA-256 of Class.method, or None if it does not exist or has no source."""
+        if name not in cache:
+            cls, meth = name.split(".")
+            try:
+                cache[name] = _fingerprint(getattr(classes[cls], meth))
+            except Exception:  # noqa: BLE001 - renamed classes/methods, missing source
+                cache[name] = None
+        return cache[name]
+
+    for source in FIXED_SOURCES:
+        if _matches(source, version, fingerprint):
+            return PatchResult(PatchStatus.ALREADY_FIXED, version, f"verified fixed source ({source.label})")
+    for source in BUGGY_SOURCES:
+        if _matches(source, version, fingerprint):
+            return PatchResult(PatchStatus.PATCHED, version)
+
+    missing = [name for name in PATCHED_METHODS if fingerprint(name) is None]
+    if missing:
+        return PatchResult(
+            PatchStatus.UNSUPPORTED,
+            version,
+            f"aiohomekit {version} has an unexpected layout (missing: {', '.join(missing)})",
+        )
+    if _BUGGY_PATTERN not in inspect.getsource(classes["BlePairing"]._close_while_locked):
         return PatchResult(
             PatchStatus.UNSUPPORTED,
             version,
             f"aiohomekit {version} looks like it may contain the fix, but this has not been verified",
         )
     reason = f"aiohomekit {version} has not been verified"
-    if BUGGY_SOURCES:
-        reference = next(iter(BUGGY_SOURCES))
-        changed = [f"{cls}.{meth}" for (_, cls, meth), a, b in zip(METHODS, prints, reference, strict=True) if a != b]
-        reason += f" (differs from {BUGGY_SOURCES[reference]} in: {', '.join(changed)})"
+    for source in BUGGY_SOURCES:
+        changed = [name for name, digest in source.methods.items() if fingerprint(name) != digest]
+        reason += f" (vs {source.label}: " + (
+            f"changed {', '.join(changed)})" if changed else "same source, new version)"
+        )
     return PatchResult(PatchStatus.UNSUPPORTED, version, reason)
 
 

@@ -29,10 +29,19 @@ _BATCH = 32
 SAMPLE_TIMEOUT = 30
 # A peer that disconnected between ListNames and our credentials call.
 _VANISHED = {"org.freedesktop.DBus.Error.NameHasNoOwner"}
+_LIMITS = "org.freedesktop.DBus.Error.LimitsExceeded"
 
 
 class DbusUnavailable(Exception):
-    """The system bus cannot be queried, or the sample is not trustworthy."""
+    """The system bus cannot be queried, or the sample is not trustworthy.
+
+    no_bus: there is no system bus to talk to at all (no socket), as opposed
+    to a bus that exists but refused or dropped us.
+    """
+
+    def __init__(self, message: str, *, no_bus: bool = False) -> None:
+        super().__init__(message)
+        self.no_bus = no_bus
 
 
 class DbusLimitReached(DbusUnavailable):
@@ -42,7 +51,7 @@ class DbusLimitReached(DbusUnavailable):
 @dataclass
 class DbusSample:
     process: int  # connections of the HA process
-    same_user: int  # connections of any process with HA's UID
+    same_user: int | None  # connections of any process with HA's UID (None: UID unknown)
 
 
 class _Vanished(Exception):
@@ -64,6 +73,8 @@ class DbusConnectionCounter:
         if reply.message_type == MessageType.ERROR:
             if reply.error_name in _VANISHED:
                 raise _Vanished
+            if reply.error_name == _LIMITS:
+                raise DbusLimitReached(f"{member}: {reply.error_name}")
             raise DbusUnavailable(f"{member}: {reply.error_name}: {reply.body}")
         return reply.body[0]
 
@@ -85,11 +96,20 @@ class DbusConnectionCounter:
             from dbus_fast.aio import MessageBus
 
             self._bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
-        except Exception as err:  # no bus, no permission, limit reached, no dbus-fast
+        except (FileNotFoundError, ConnectionRefusedError, ImportError) as err:
             self._bus = None
-            if "LimitsExceeded" in repr(err):
+            raise DbusUnavailable(repr(err), no_bus=True) from err
+        except Exception as err:  # refused or dropped during auth/Hello, e.g. at the limit
+            self._bus = None
+            if _LIMITS in repr(err) or "LimitsExceeded" in repr(err):
                 raise DbusLimitReached(repr(err)) from err
             raise DbusUnavailable(repr(err)) from err
+        # dbus-fast stores the body of an error reply to Hello as unique_name.
+        if not str(self._bus.unique_name or "").startswith(":"):
+            name = self._bus.unique_name
+            if _LIMITS in str(name) or "maximum number" in str(name):
+                raise DbusLimitReached(f"Hello refused: {name}")
+            raise DbusUnavailable(f"Hello refused: {name}")
         own = await self._credentials(self._bus.unique_name)
         if own is None or own[0] is None:
             raise DbusUnavailable("dbus-daemon does not report our ProcessID")
@@ -112,6 +132,7 @@ class DbusConnectionCounter:
         names = await self._call("ListNames")
         unique = [n for n in names if n.startswith(":") and n != self._bus.unique_name]
         process = same_user = 0
+        count_user = self._uid is not None
         for i in range(0, len(unique), _BATCH):
             for creds in await asyncio.gather(*(self._credentials(n) for n in unique[i : i + _BATCH])):
                 if creds is None:
@@ -119,7 +140,7 @@ class DbusConnectionCounter:
                 pid, uid = creds
                 process += pid == self._pid
                 same_user += uid is not None and uid == self._uid
-        return DbusSample(process=process, same_user=same_user)
+        return DbusSample(process=process, same_user=same_user if count_user else None)
 
     async def async_close(self) -> None:
         bus, self._bus = self._bus, None

@@ -12,10 +12,11 @@ voor de Docker-image in schellevis/home-assistant-dbusfix.
 
 - Patch **alleen** de methodes in `patch.py`; geen andere aiohomekit- of HA-gedrag aanpassen.
 - Nooit patchen zonder exacte bronvingerafdruk: elke nieuwe aiohomekit-versie
-  gaat via `BUGGY_SOURCES`, na handmatige diff van `pairing.py`/`discovery.py`.
+  gaat via `BUGGY_SOURCES` (versie **én** vingerafdrukken), na handmatige diff van
+  `pairing.py`/`discovery.py` — ook als de vier methodes ongewijzigd zijn.
   Geen versie-wildcards of "best effort"-patches.
-- "Already fixed" alleen via `FIXED_SOURCES` (geverifieerd dat **alle** vier
-  paden gerepareerd zijn); nooit afleiden uit een heuristiek.
+- "Already fixed" alleen via `FIXED_SOURCES` (geverifieerd dat **alle** paden
+  gerepareerd zijn, inclusief de helpers die het vrijgeven doen); nooit afleiden uit een heuristiek.
 - Volgorde van `client = None` t.o.v. `await disconnect()` volgt de fork per
   module (pairing: eerst wissen; discovery: pas na de disconnect).
 - Patch installeren op de event loop, `check()` in de executor; `patch.remove`
