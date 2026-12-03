@@ -19,5 +19,30 @@
       "title": "HomeKit D-Bus leak fix no longer needed",
       "description": "aiohomekit {version} already contains the fix for the Bluetooth D-Bus connection leak. You can remove the HomeKit BLE D-Bus leak fix integration and uninstall it from HACS."
     }
+  },
+  "entity": {
+    "binary_sensor": {
+      "fix_problem": {
+        "name": "D-Bus leak fix"
+      }
+    },
+    "sensor": {
+      "dbus_connections": {
+        "name": "D-Bus connections",
+        "unit_of_measurement": "connections"
+      },
+      "leaks_prevented": {
+        "name": "Leaks prevented",
+        "unit_of_measurement": "connections"
+      },
+      "patch_status": {
+        "name": "Patch status",
+        "state": {
+          "patched": "Patched",
+          "already_fixed": "Fixed upstream",
+          "unsupported": "Not applied (unsupported aiohomekit)"
+        }
+      }
+    }
   }
 }

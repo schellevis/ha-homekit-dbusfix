@@ -77,6 +77,17 @@ class _State:
 _state = _State()
 
 
+@dataclass
+class Stats:
+    # Clients that were already disconnected by the accessory but still held a
+    # D-Bus connection, and that the patch disconnected. Without the patch each
+    # of these would have leaked one system D-Bus connection.
+    leaks_prevented: int = 0
+
+
+stats = Stats()
+
+
 def _fingerprint(func: Any) -> str:
     source = textwrap.dedent(inspect.getsource(func))
     return hashlib.sha256(source.encode()).hexdigest()
@@ -151,6 +162,7 @@ def apply() -> PatchResult:
             stale = getattr(owner, "client", None) if owner is not None else None
             if stale is not None:
                 owner.client = None
+                stats.leaks_prevented += 1
                 try:
                     await stale.disconnect()
                 except BLEAK_RETRY_EXCEPTIONS:
@@ -165,6 +177,8 @@ def apply() -> PatchResult:
             return
         # Always call disconnect, even if the accessory already closed the
         # connection: bleak only releases the D-Bus connection in disconnect().
+        if not self.client.is_connected:
+            stats.leaks_prevented += 1
         try:
             await self.client.disconnect()
         except BLEAK_RETRY_EXCEPTIONS:
@@ -184,6 +198,8 @@ def apply() -> PatchResult:
             if not self.client:
                 return
             discovery_mod.logger.debug("%s: Disconnecting: %s", self.name, self.rssi)
+            if not self.client.is_connected:
+                stats.leaks_prevented += 1
             try:
                 await self.client.disconnect()
             except BLEAK_RETRY_EXCEPTIONS:

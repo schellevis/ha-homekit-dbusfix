@@ -126,6 +126,19 @@ async def test_close_disconnects_client_already_disconnected_by_accessory(hk_pat
 
     client.disconnect.assert_awaited_once()
     assert ble_pairing.client is None
+    assert hk_patch.stats.leaks_prevented == 1
+
+
+async def test_close_of_connected_client_is_not_counted(hk_patch, ble_pairing: BlePairing) -> None:
+    hk_patch.apply()
+    client = AsyncMock()
+    client.is_connected = True
+    ble_pairing.client = client
+
+    await ble_pairing.close()
+
+    client.disconnect.assert_awaited_once()
+    assert hk_patch.stats.leaks_prevented == 0
 
 
 async def test_close_clears_client_when_dbus_connection_died(hk_patch, ble_pairing: BlePairing) -> None:
@@ -155,6 +168,7 @@ async def test_ensure_connected_releases_stale_client(hk_patch, ble_pairing: Ble
     stale_client.disconnect.assert_awaited_once()
     connect.assert_awaited_once()
     assert ble_pairing.client is new_client
+    assert hk_patch.stats.leaks_prevented == 1
 
 
 async def test_ensure_connected_survives_failing_release(hk_patch, ble_pairing: BlePairing) -> None:
@@ -182,6 +196,7 @@ async def test_ensure_connected_without_previous_client(hk_patch, ble_pairing: B
             assert await ble_pairing._ensure_connected() is True
 
     assert ble_pairing.client is new_client
+    assert hk_patch.stats.leaks_prevented == 0
 
 
 async def test_discovery_close_disconnects_already_disconnected_client(hk_patch, ble_discovery: BleDiscovery) -> None:

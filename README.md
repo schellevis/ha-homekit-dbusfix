@@ -20,6 +20,24 @@ Supervised, Container and Core.
 There is nothing to configure. When it is active the log shows
 `Patched aiohomekit 4.0.1: BLE sessions now always release their D-Bus connection`.
 
+## Entities
+
+The integration adds one service device, *HomeKit BLE D-Bus leak fix*, with:
+
+| Entity | What it shows |
+|---|---|
+| `binary_sensor` **D-Bus leak fix** (problem) | **OK** when the fix is active and Home Assistant's D-Bus usage is healthy. **Problem** when the patch could not be applied (unverified aiohomekit) or when Home Assistant holds ≥ 200 system D-Bus connections (dbus-daemon's default per-user limit is 256). The `problem` attribute says which. |
+| `sensor` **D-Bus connections** | Number of system D-Bus connections held by the Home Assistant process, polled every 5 minutes. With the leak this keeps rising; with the fix it stays flat (typically a handful). Unavailable if the system bus can't be queried (`dbus_error` attribute on the binary sensor). |
+| `sensor` **Leaks prevented** | How often (since HA started) the patch disconnected a client the accessory had already dropped, i.e. a D-Bus connection that would have leaked without the fix. |
+| `sensor` **Patch status** (diagnostic) | `patched`, `already_fixed` or `unsupported`, with the aiohomekit version and reason as attributes. |
+
+The connection count asks dbus-daemon for the credentials of every connection
+(`ListNames` + `GetConnectionCredentials`) and counts those with Home
+Assistant's process ID, as dbus-daemon sees it. That works inside containers
+too. The query uses one persistent connection, which is not counted.
+
+A useful automation: notify when `binary_sensor.…_d_bus_leak_fix` turns on.
+
 To uninstall: remove the integration under Devices & services, then remove it in HACS
 and restart. Your HomeKit configuration is not touched.
 
@@ -77,8 +95,8 @@ python3.14 -m venv .venv && .venv/bin/pip install -r requirements_test.txt
 ```
 
 `tests/` exercises the patch against the real aiohomekit (including a guard that
-the unpatched version really leaks); `tests_ha/` loads the integration in a real
-Home Assistant instance.
+the unpatched version really leaks) and the D-Bus counter against a fake bus;
+`tests_ha/` loads the integration and its entities in a real Home Assistant instance.
 
 ## Retiring
 

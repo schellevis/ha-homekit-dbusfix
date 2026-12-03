@@ -61,3 +61,67 @@ async def test_unsupported_version_raises_repair_issue(hass: HomeAssistant) -> N
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert ir.async_get(hass).async_get_issue(DOMAIN, "unsupported") is None
+
+
+def _entity_id(hass: HomeAssistant, platform: str, entry: MockConfigEntry, key: str) -> str:
+    from homeassistant.helpers import entity_registry as er
+
+    entity_id = er.async_get(hass).async_get_entity_id(platform, DOMAIN, f"{entry.entry_id}_{key}")
+    assert entity_id is not None, key
+    return entity_id
+
+
+async def _setup(hass: HomeAssistant, count) -> MockConfigEntry:
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
+    kwargs = {"side_effect": count} if isinstance(count, Exception) else {"return_value": count}
+    with patch("custom_components.homekit_dbusfix.coordinator.DbusConnectionCounter.async_count", **kwargs):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    return entry
+
+
+async def test_entities_when_fix_works(hass: HomeAssistant) -> None:
+    hk_patch.stats.leaks_prevented = 3
+    entry = await _setup(hass, 7)
+
+    problem = hass.states.get(_entity_id(hass, "binary_sensor", entry, "fix_problem"))
+    assert problem.state == "off"
+    assert problem.attributes["device_class"] == "problem"
+    assert problem.attributes["patch_status"] == "patched"
+    assert hass.states.get(_entity_id(hass, "sensor", entry, "dbus_connections")).state == "7"
+    assert hass.states.get(_entity_id(hass, "sensor", entry, "leaks_prevented")).state == "3"
+    status = hass.states.get(_entity_id(hass, "sensor", entry, "patch_status"))
+    assert status.state == "patched"
+    assert status.attributes["aiohomekit_version"] == "4.0.1"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_problem_when_connections_pile_up(hass: HomeAssistant) -> None:
+    entry = await _setup(hass, 230)
+    problem = hass.states.get(_entity_id(hass, "binary_sensor", entry, "fix_problem"))
+    assert problem.state == "on"
+    assert "230" in problem.attributes["problem"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_problem_when_patch_not_applied(hass: HomeAssistant) -> None:
+    with patch.object(hk_patch.importlib.metadata, "version", return_value="9.9.9"):
+        entry = await _setup(hass, 7)
+    problem = hass.states.get(_entity_id(hass, "binary_sensor", entry, "fix_problem"))
+    assert problem.state == "on"
+    assert "not applied" in problem.attributes["problem"]
+    assert hass.states.get(_entity_id(hass, "sensor", entry, "patch_status")).state == "unsupported"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_without_system_bus_connection_sensor_is_unavailable(hass: HomeAssistant) -> None:
+    from custom_components.homekit_dbusfix.dbus_stats import DbusUnavailable
+
+    entry = await _setup(hass, DbusUnavailable("no bus"))
+    assert hass.states.get(_entity_id(hass, "sensor", entry, "dbus_connections")).state == "unavailable"
+    problem = hass.states.get(_entity_id(hass, "binary_sensor", entry, "fix_problem"))
+    assert problem.state == "off"
+    assert problem.attributes["dbus_error"] == "no bus"
+    assert await hass.config_entries.async_unload(entry.entry_id)

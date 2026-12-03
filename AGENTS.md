@@ -17,6 +17,8 @@ voor de Docker-image in schellevis/home-assistant-dbusfix.
 - Geen `requirements` in `manifest.json` (aiohomekit komt uit HA zelf).
 - `patch.py` blijft vrij van Home Assistant-imports (wordt los getest en door `compat.yml` geladen).
 - Blokkerende I/O (bron lezen, imports) alleen via de executor.
+- De D-Bus-teller (`dbus_stats.py`) mag zelf nooit verbindingen lekken: één
+  persistente verbinding, sluiten bij fouten en bij unload.
 
 ## Veelvoorkomende taken
 
