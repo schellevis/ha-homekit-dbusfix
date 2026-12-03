@@ -4,19 +4,24 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import patch
+from .const import DOMAIN
 from .entity import FixEntity
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = entry.runtime_data
+    # v0.1.x had a "stale clients released" counter; PR #615's code has none.
+    registry = er.async_get(hass)
+    if old := registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_stale_clients_released"):
+        registry.async_remove(old)
     async_add_entities(
         [
             DbusConnectionsSensor(coordinator, "dbus_connections", "dbus_process"),
             DbusConnectionsSensor(coordinator, "dbus_connections_user", "dbus_same_user"),
-            StaleClientsReleasedSensor(coordinator),
             PatchStatusSensor(coordinator),
         ]
     )
@@ -37,18 +42,6 @@ class DbusConnectionsSensor(FixEntity, SensorEntity):
     @property
     def native_value(self) -> int | None:
         return getattr(self.coordinator.data, self._field)
-
-
-class StaleClientsReleasedSensor(FixEntity, SensorEntity):
-    _attr_state_class = SensorStateClass.TOTAL_INCREASING
-    _attr_icon = "mdi:broom"
-
-    def __init__(self, coordinator) -> None:
-        super().__init__(coordinator, "stale_clients_released")
-
-    @property
-    def native_value(self) -> int:
-        return self.coordinator.data.stale_clients_released
 
 
 class PatchStatusSensor(FixEntity, SensorEntity):

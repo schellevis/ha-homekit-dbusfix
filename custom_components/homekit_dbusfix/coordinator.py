@@ -27,7 +27,6 @@ class FixData:
     status: patch.PatchStatus
     aiohomekit_version: str | None
     reason: str
-    stale_clients_released: int
     dbus_process: int | None
     dbus_same_user: int | None
     dbus_error: str | None
@@ -71,7 +70,6 @@ class FixCoordinator(DataUpdateCoordinator[FixData]):
             status=self.result.status,
             aiohomekit_version=self.result.version,
             reason=self.result.reason,
-            stale_clients_released=patch.stats.stale_clients_released,
             dbus_process=process,
             dbus_same_user=same_user,
             dbus_error=error,

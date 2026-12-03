@@ -3,10 +3,12 @@ Copyright 2026 Joost Schellevis
 
 This product includes code adapted from aiohomekit
 (https://github.com/Jc2k/aiohomekit), Copyright 2022 aiohomekit team,
-licensed under the Apache License, Version 2.0, and from the fix in
-https://github.com/schellevis/aiohomekit/commit/c4faacbb3a9a42ec8f3e2e6aca9eb22b619d297a.
+licensed under the Apache License, Version 2.0.
 
-Modifications: the replacement close methods and the stale-client release in
-custom_components/homekit_dbusfix/patch.py are adapted from
-aiohomekit/controller/ble/pairing.py and discovery.py so that they can be
-installed at runtime on an unmodified aiohomekit.
+custom_components/homekit_dbusfix/pr615/pairing.py and client.py, and
+tests_pr615/test_controller_ble.py and test_controller_ble_lifecycle.py, are
+unmodified copies of the files of aiohomekit pull request #615
+(https://github.com/Jc2k/aiohomekit/pull/615, commit
+d76453f55ac0c597a0b6e7af28f4ee3d6fda954f, by andry-paris), a contribution to
+aiohomekit under the Apache License, Version 2.0. They are applied at runtime
+on an unmodified aiohomekit 4.0.1 by custom_components/homekit_dbusfix/patch.py.

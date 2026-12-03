@@ -1,8 +1,12 @@
 {
   "domain": "homekit_dbusfix",
   "name": "HomeKit BLE D-Bus leak fix",
-  "after_dependencies": ["homekit_controller"],
-  "codeowners": ["@schellevis"],
+  "after_dependencies": [
+    "homekit_controller"
+  ],
+  "codeowners": [
+    "@schellevis"
+  ],
   "config_flow": true,
   "documentation": "https://github.com/schellevis/ha-homekit-dbusfix",
   "integration_type": "service",
@@ -10,5 +14,5 @@
   "issue_tracker": "https://github.com/schellevis/ha-homekit-dbusfix/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

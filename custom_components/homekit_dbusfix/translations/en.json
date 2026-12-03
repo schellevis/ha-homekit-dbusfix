@@ -35,10 +35,6 @@
         "name": "D-Bus connections of user",
         "unit_of_measurement": "connections"
       },
-      "stale_clients_released": {
-        "name": "Stale clients released",
-        "unit_of_measurement": "clients"
-      },
       "patch_status": {
         "name": "Patch status",
         "state": {

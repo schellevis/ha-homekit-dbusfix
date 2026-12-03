@@ -1,3 +1,3 @@
-# aiohomekit must be the version the HA release in use pins (homekit_controller/manifest.json).
+# PR #615 applies to aiohomekit 4.0.1 only.
 aiohomekit==4.0.1
 pytest-homeassistant-custom-component

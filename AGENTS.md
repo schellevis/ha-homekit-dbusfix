@@ -5,8 +5,10 @@ Lees dit helemaal voordat je iets aan `patch.py` of `dbus_stats.py` verandert.
 
 ## Doel en scope
 
-Tijdelijke HACS-integratie (`homekit_dbusfix`) die `aiohomekit` tijdens runtime
-patcht tegen een D-Bus-verbindingslek bij HomeKit over Bluetooth
+Tijdelijke HACS-integratie (`homekit_dbusfix`) die de upstream-fix
+[aiohomekit PR #615](https://github.com/Jc2k/aiohomekit/pull/615) **1-op-1**
+tijdens runtime toepast op de aiohomekit 4.0.1 van Home Assistant, tegen een
+D-Bus-verbindingslek bij HomeKit over Bluetooth
 ([home-assistant/core#179152](https://github.com/home-assistant/core/issues/179152)),
 plus sensoren die laten zien of de fix werkt. Niets anders.
 
@@ -30,51 +32,63 @@ volledige fix meelevert, moet hij met pensioen (zie *Opruimen*).
   eerst te disconnecten (zelfde lek).
 - Na genoeg sessies bereikt de HA-gebruiker de per-user-limiet van dbus-daemon
   (standaard 256 op de system bus) en werkt Bluetooth niet meer.
-- De echte fix: [schellevis/aiohomekit@c4faacb](https://github.com/schellevis/aiohomekit/commit/c4faacbb3a9a42ec8f3e2e6aca9eb22b619d297a)
-  (fork, nog niet upstream in Jc2k/aiohomekit).
+- Oorzaak gevonden door Billiadis in het HA-issue (26-09-2026); de eigenaar
+  maakte daarop de fork [schellevis/aiohomekit@c4faacb](https://github.com/schellevis/aiohomekit/commit/c4faacbb3a9a42ec8f3e2e6aca9eb22b619d297a)
+  en de Docker-image. v0.1.x van deze integratie paste de fork-fix toe.
+- Upstream-fix: [Jc2k/aiohomekit#615](https://github.com/Jc2k/aiohomekit/pull/615)
+  van andry-paris (open sinds 14-10-2026, nog geen maintainer-review). Repareert
+  `BlePairing` grondiger dan de fork (o.a. een task-reentrant `_ClientLock`,
+  per-request clientcontrole, late callbacks van oude clients negeren), maar
+  laat `BleDiscovery` bewust ongemoeid. Sinds v0.2.0 gebruikt deze integratie
+  de PR-code 1-op-1 (keuze van de eigenaar), en accepteert het kleinere lek in
+  `BleDiscovery` (alleen bij koppelen/Identify van een nieuw accessoire).
 
 ## Hoe de patch werkt (`patch.py`)
 
-- `BlePairing._close_while_locked` en `BleDiscovery._close` worden vervangen
-  door versies die altijd `disconnect()` aanroepen als er een client is.
-- `_ensure_connected` wordt **niet** vervangen. In plaats daarvan wordt de
-  module-level `establish_connection` in `pairing.py` en `discovery.py`
-  gewrapt. Die wordt (in 4.0.0/4.0.1) precies één keer per module aangeroepen,
-  vanuit `_ensure_connected`, onder de `_connection_lock` van de eigenaar en
-  direct na de check "niet verbonden". De wrapper vindt de eigenaar via
-  `disconnected_callback.__self__` (de bound `_async_disconnected`) en geeft
-  diens oude client vrij, op exact de plek waar de fork dat doet.
-- Volgorde per module volgt de fork:
-  - pairing: eerst `client = None`, dan `await disconnect()`
-    (zoals `_async_release_stale_client`);
-  - discovery: eerst `await disconnect()`, `client = None` in `finally`
-    (zoals `_close_while_locked`). Hierdoor wacht een gelijktijdige `_close()`
-    op de lock en sluit hij de nieuwe client; er is een test voor deze interleaving.
-- `stats.stale_clients_released` telt opruimpogingen (geen exacte lektelling:
-  ook clients op Bluetooth-proxies en clients die aiohomekit zelf al had
-  verbroken tellen mee).
+- De PR-bestanden staan **ongewijzigd** in `custom_components/homekit_dbusfix/pr615/`
+  (`pairing.py`, `client.py`, van PR-commit `d76453f`). Ook de BLE-tests van de PR
+  staan ongewijzigd in `tests_pr615/`.
+- `pr615/pairing.py` wordt uitgevoerd in de `__dict__` van de al geïmporteerde
+  module `aiohomekit.controller.ble.pairing` (zoals `importlib.reload` met het
+  PR-bestand). Module-globals blijven dus de echte module; patches in tests op
+  `aiohomekit.controller.ble.pairing.X` werken.
+- Uit `pr615/client.py` wordt alleen `disconnect_on_missing_services`
+  overgenomen (de enige wijziging van de PR in `client.py`). `BleDiscovery` houdt
+  de functie die het bij import binnenhaalde, zoals de PR bedoelt. `client.py`
+  wordt **niet** in de echte module uitgevoerd, anders ontstaan nieuwe
+  klasse-objecten (bijv. `PDUStatusError`) naast de oude.
+- `BlePairing` in `aiohomekit.controller.ble`, `.controller` en `.discovery`
+  wordt naar de nieuwe klasse omgezet. Bestaande instanties (gevonden via
+  `gc.get_referrers(oude_klasse)`) krijgen `__class__ = nieuwe_klasse` en een
+  `_client_lock`; dat attribuut maakt de PR in `__init__` aan. Dit is de enige
+  toevoeging aan de PR-code.
+- `remove()` zet alles terug: instanties, namen, de module-`__dict__` (namen die
+  de PR toevoegde worden verwijderd) en de functie in `client`.
+- Mislukt het uitvoeren halverwege, dan wordt alles teruggezet en wordt de
+  status `UNSUPPORTED` ("applying PR #615 failed").
 
 ### Veiligheidspoort
 
-- `check()` (blokkerend: imports + bron lezen, dus in de executor) bepaalt de status:
-  - `PATCHED`: versie **én** SHA-256 van de gededente bron van de vier methodes
-    in `PATCHED_METHODS` matchen een entry in `BUGGY_SOURCES`;
-  - `ALREADY_FIXED`: versie én vingerafdrukken (inclusief de helpers die het
-    vrijgeven doen) matchen `FIXED_SOURCES`; nu alleen de fork;
-  - anders `UNSUPPORTED`, met reden (ontbrekende methode, gewijzigde bron,
-    nieuwe versie met dezelfde bron, of "lijkt gefixt maar niet geverifieerd").
-- `install()` wisselt alleen attributen om en draait op de event loop.
-  `__init__.py` registreert `patch.remove` direct daarna met
+- `check()` (blokkerend: imports, bestanden lezen en compileren, dus in de executor):
+  - `ALREADY_FIXED`: SHA-256 van de geïnstalleerde `pairing.py` staat in
+    `FIXED_PAIRING_FILES` (de PR zelf en de fork);
+  - `PATCHED`: versie is `BASE_VERSION` (4.0.1) **én** SHA-256 van de hele
+    geïnstalleerde `pairing.py` en `client.py` is gelijk aan `BASE_FILES`
+    (= PR-basis 562b382), **én** de meegeleverde PR-bestanden matchen `PR_FILES`;
+  - anders `UNSUPPORTED`, met reden.
+- `install()` draait op de event loop (wisselt globals en klassen van draaiende
+  code). `__init__.py` registreert `patch.remove` direct daarna met
   `entry.async_on_unload`, zodat een mislukte setup de patch ook weer weghaalt.
+- Bekend overgangseffect: een BLE-bewerking die al liep vóór de patch, maakt
+  zijn lopende stap af met de oude code; alles daarna gebruikt de PR-code.
 
 Geverifieerde versies:
 
 | HA-release | aiohomekit | Status |
 |---|---|---|
-| ≤ 2026.7 | 3.2.20 | niet ondersteund (andere code) |
-| 2026.8 | 4.0.0 | gepatcht (methodes identiek aan 4.0.1) |
-| 2026.9 – 2026.12 | 4.0.1 | gepatcht |
-| fork c4faacb | 4.0.1 | `already_fixed` |
+| ≤ 2026.8 | 3.2.20 / 4.0.0 | niet ondersteund (PR-basis is 4.0.1) |
+| 2026.9 – 2026.12 | 4.0.1 | PR #615 toegepast |
+| PR #615-branch / fork c4faacb | 4.0.1 | `already_fixed` |
 
 ## Sensoren (`dbus_stats.py`, `coordinator.py`)
 
@@ -104,56 +118,58 @@ Geverifieerde versies:
 
 ## Harde regels
 
-- Patch **alleen** de methodes in `patch.py`; geen ander aiohomekit- of HA-gedrag aanpassen.
-- Nooit patchen zonder exacte bronvingerafdruk: elke nieuwe aiohomekit-versie
-  gaat via `BUGGY_SOURCES` (versie **én** vingerafdrukken), na handmatige diff van
-  `pairing.py`/`discovery.py`, ook als de vier methodes ongewijzigd zijn
-  (controleer dan ook dat `establish_connection` nog precies één aanroeper per
-  module heeft, onder de lock). Geen versie-wildcards of "best effort"-patches.
-- "Already fixed" alleen via `FIXED_SOURCES` (geverifieerd dat **alle** paden
-  gerepareerd zijn, inclusief de helpers die het vrijgeven doen); nooit afleiden uit een heuristiek.
-- Volgorde van `client = None` t.o.v. `await disconnect()` volgt de fork per module.
+- De PR-code blijft **1-op-1**: bestanden in `pr615/` en `tests_pr615/test_*.py`
+  nooit aanpassen of formatteren (staan in ruff `extend-exclude`). Alleen
+  vervangen door een nieuwe PR-versie, met nieuwe `PR_COMMIT`/`PR_FILES`.
+- Alleen toepassen op de exacte PR-basis: versie én SHA-256 van de hele
+  `pairing.py` en `client.py`. Geen versie-wildcards of "best effort".
+- "Already fixed" alleen via `FIXED_PAIRING_FILES` (geverifieerde
+  `pairing.py`); nooit afleiden uit een heuristiek.
 - `check()` in de executor, `install()` op de event loop, `patch.remove` direct
   registreren via `entry.async_on_unload`.
 - `patch.py` blijft vrij van Home Assistant-imports (wordt los getest en door `compat.yml` geladen).
+- `tests_pr615` draait in een eigen pytest-run (past de patch toe voor de hele sessie).
 - De D-Bus-teller mag zelf nooit verbindingen lekken.
 - Geen `requirements` in `manifest.json` (aiohomekit en dbus-fast komen uit HA zelf).
-- `hacs.json` `homeassistant` = eerste HA-release met een aiohomekit uit `BUGGY_SOURCES` (nu 2026.8.0).
-- Aangepaste aiohomekit-code houdt de Apache-2.0-attributie (header `patch.py`, `NOTICE`).
+- `hacs.json` `homeassistant` = eerste HA-release met `BASE_VERSION` (nu 2026.9.0).
+- Apache-2.0-attributie van de PR-code en aiohomekit in `NOTICE` houden.
 - Geen secrets, geen persoonlijke gegevens (e-mailadressen, hostnamen, IP-adressen,
-  lokale paden) in code, docs, commits of issues.
+  lokale paden) in code, docs, commits of issues. Commits met het GitHub-noreply-adres.
 - Het enige schedule is `compat.yml`; voeg geen andere toe zonder expliciete vraag van de eigenaar.
 
 ## Veelvoorkomende taken
 
 **`compat.yml` faalt** (dagelijks, nieuwste stabiele HA; `dev` alleen als waarschuwing):
-HA pint een aiohomekit die niet geverifieerd is. Diff `pairing.py`/`discovery.py`
-met de vorige versie en volg README, *Supporting a new aiohomekit version*:
-nog buggy en de patch past → versie (en zo nodig vingerafdrukken) toevoegen aan
-`BUGGY_SOURCES` en aan de testmatrix in `validate.yml`; volledige fix upstream
-→ entry in `FIXED_SOURCES` (inclusief helpers).
+HA pint een andere aiohomekit dan 4.0.1. Zie README, *Supporting a new aiohomekit
+version or PR update*: bevat die de fix → SHA-256 van zijn `pairing.py` in
+`FIXED_PAIRING_FILES` en met pensioen; zo niet → de PR moet eerst op die versie
+gerebased zijn (dan PR-bestanden, `BASE_*` en `PR_FILES` bijwerken).
+
+**PR #615 is bijgewerkt:** nieuwe PR-bestanden en -tests 1-op-1 kopiëren,
+`PR_COMMIT`/`PR_FILES` bijwerken, `pytest tests_pr615` moet slagen.
 
 **Release:** `version` in `manifest.json` ophogen, committen, GitHub-release met
 tag `vX.Y.Z` (HACS biedt releases als updates aan).
 
-**Testen:** Python 3.14, `pip install -r requirements_test.txt`, `python -m pytest`.
-`tests/` test de patch tegen de echte aiohomekit (incl. een guard dat de
-ongepatchte versie echt lekt) en de teller tegen een nep-bus; `tests_ha/`
-laadt de integratie in een echte HA-testinstantie. Draai ook met
-`aiohomekit==4.0.0`.
+**Testen:** Python 3.14, `pip install -r requirements_test.txt`, dan
+`python -m pytest` (`tests/` + `tests_ha/`) en apart `python -m pytest tests_pr615`.
+De PR-tests slagen met de patch (34/34) en falen zonder (18 failed, 4 errors):
+dat is het bewijs dat de runtime-patch zich als de PR gedraagt.
 
-**Fingerprints berekenen:** zie het commando in README.
+**Hashes berekenen:** `sha256sum aiohomekit/controller/ble/pairing.py` (hele bestanden).
 
 ## Bekende beperkingen en open punten
 
-- Getest op een echte HA 2026.12.0-installatie (officiële image) met een echte
-  dbus-daemon: config flow, patch op aiohomekit 4.0.1, tellingen per proces en
-  per gebruiker, limietdetectie en herstel. Niet getest met echte BLE-clients;
-  de eerste echte validatie daarvan is een HA-installatie met een HomeKit-BLE-apparaat.
+- v0.1.x (fork-fix) is getest op een echte HA 2026.12.0-installatie (officiële
+  image) met een echte dbus-daemon: config flow, tellingen per proces en per
+  gebruiker, limietdetectie en herstel. Niet getest met echte BLE-clients.
+- `BleDiscovery` lekt nog (geaccepteerd, zie *Het probleem*).
+- Geen timeout op `disconnect()` in de PR; een hangende disconnect blokkeert
+  onder de `_ClientLock` alle bewerkingen van dat apparaat.
 - De drempel van 200 is absoluut: op een systeem met een lagere
   `max_connections_per_user` dan ~200 waarschuwt alleen de limietdetectie.
 - CI test tegen de HA-versie van `pytest-homeassistant-custom-component`
-  (nu 2026.10.x), niet tegen het minimum 2026.8.0.
+  (nu 2026.10.x), niet tegen het minimum 2026.9.0.
 - GitHub schakelt geplande workflows uit na 60 dagen zonder activiteit; dan
   `compat.yml` opnieuw aanzetten onder Actions.
 - De limiet van 256 is de dbus-daemon-default; wat HA OS precies afdwingt is niet geverifieerd.
@@ -166,9 +182,14 @@ in discovery, het verwijderen van de patch bij een mislukte setup,
 `pipefail` in `compat.yml`, de per-user-telling, de timeout, de
 `Hello`-weigeringsdetectie en de Apache-2.0-attributie.
 
+v0.2.0 (december 2026): op verzoek van de eigenaar omgebouwd van de fork-fix
+naar 1-op-1 PR #615. De teller "stale clients released" is daarbij vervallen
+(de PR-code heeft geen haakje daarvoor en wordt niet aangepast); de oude entiteit
+wordt bij setup uit het entity-register verwijderd.
+
 ## Opruimen
 
-Zodra een HA-release een aiohomekit met de volledige fix bevat: entry in
-`FIXED_SOURCES` toevoegen en releasen (gebruikers krijgen dan de repair
+Zodra een HA-release een aiohomekit met de fix bevat: SHA-256 van zijn
+`pairing.py` in `FIXED_PAIRING_FILES` toevoegen en releasen (gebruikers krijgen dan de repair
 "no longer needed"), daarna de repo archiveren. Gebruikers verwijderen de
 integratie in HA en in HACS; er blijft niets achter.

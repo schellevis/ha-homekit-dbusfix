@@ -24,6 +24,5 @@ def no_system_bus():
 @pytest.fixture(autouse=True)
 def reset_patch():
     hk_patch.remove()
-    hk_patch.stats.stale_clients_released = 0
     yield
     hk_patch.remove()

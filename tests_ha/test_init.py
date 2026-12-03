@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from aiohomekit.controller.ble.pairing import BlePairing
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -34,24 +33,27 @@ async def test_config_flow_creates_single_entry(hass: HomeAssistant) -> None:
 
 
 async def test_setup_patches_and_unload_restores(hass: HomeAssistant) -> None:
-    original = BlePairing.__dict__["_close_while_locked"]
+    from aiohomekit.controller.ble import pairing as pairing_mod
+
+    original = pairing_mod.BlePairing
     entry = MockConfigEntry(domain=DOMAIN)
     entry.add_to_hass(hass)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert BlePairing.__dict__["_close_while_locked"] is not original
+    assert pairing_mod.BlePairing is not original
+    assert hasattr(pairing_mod, "_ClientLock")
     assert not ir.async_get(hass).issues
 
     assert await hass.config_entries.async_unload(entry.entry_id)
-    assert BlePairing.__dict__["_close_while_locked"] is original
+    assert pairing_mod.BlePairing is original
 
 
 async def test_unsupported_version_raises_repair_issue(hass: HomeAssistant) -> None:
     entry = MockConfigEntry(domain=DOMAIN)
     entry.add_to_hass(hass)
 
-    with patch.object(hk_patch, "BUGGY_SOURCES", []):
+    with patch.dict(hk_patch.BASE_FILES, {"client.py": "0" * 64}):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
@@ -87,7 +89,6 @@ async def _setup(hass: HomeAssistant, sample) -> MockConfigEntry:
 
 
 async def test_entities_when_fix_works(hass: HomeAssistant) -> None:
-    hk_patch.stats.stale_clients_released = 3
     entry = await _setup(hass, DbusSample(process=7, same_user=12))
 
     status = _state(hass, "binary_sensor", entry, "status")
@@ -97,7 +98,6 @@ async def test_entities_when_fix_works(hass: HomeAssistant) -> None:
     assert status.attributes["patch_status"] == "patched"
     assert _state(hass, "sensor", entry, "dbus_connections").state == "7"
     assert _state(hass, "sensor", entry, "dbus_connections_user").state == "12"
-    assert _state(hass, "sensor", entry, "stale_clients_released").state == "3"
     patch_status = _state(hass, "sensor", entry, "patch_status")
     assert patch_status.state == "patched"
     assert patch_status.attributes["options"] == ["patched", "already_fixed", "unsupported"]
@@ -114,7 +114,7 @@ async def test_problem_when_user_connections_pile_up(hass: HomeAssistant) -> Non
 
 
 async def test_problem_when_patch_not_applied(hass: HomeAssistant) -> None:
-    with patch.object(hk_patch, "BUGGY_SOURCES", []):
+    with patch.dict(hk_patch.BASE_FILES, {"client.py": "0" * 64}):
         entry = await _setup(hass, DbusSample(process=7, same_user=7))
     status = _state(hass, "binary_sensor", entry, "status")
     assert status.state == "on"
@@ -161,7 +161,9 @@ async def test_problem_when_bus_lost_after_working(hass: HomeAssistant) -> None:
 
 
 async def test_failed_setup_removes_patch(hass: HomeAssistant) -> None:
-    original = BlePairing.__dict__["_close_while_locked"]
+    from aiohomekit.controller.ble import pairing as pairing_mod
+
+    original = pairing_mod.BlePairing
     entry = MockConfigEntry(domain=DOMAIN)
     entry.add_to_hass(hass)
     with patch(
@@ -172,4 +174,21 @@ async def test_failed_setup_removes_patch(hass: HomeAssistant) -> None:
         await hass.async_block_till_done()
     assert entry.state is config_entries.ConfigEntryState.SETUP_ERROR
     assert not hk_patch.is_applied()
-    assert BlePairing.__dict__["_close_while_locked"] is original
+    assert pairing_mod.BlePairing is original
+
+
+async def test_old_counter_entity_is_removed(hass: HomeAssistant) -> None:
+    from homeassistant.helpers import entity_registry as er
+
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    old = registry.async_get_or_create("sensor", DOMAIN, f"{entry.entry_id}_stale_clients_released", config_entry=entry)
+    with patch(
+        "custom_components.homekit_dbusfix.coordinator.DbusConnectionCounter.async_sample",
+        return_value=DbusSample(process=1, same_user=1),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert registry.async_get(old.entity_id) is None
+    assert await hass.config_entries.async_unload(entry.entry_id)

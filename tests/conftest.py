@@ -26,7 +26,6 @@ dbus_stats_module = _load("dbus_stats")
 @pytest.fixture
 def hk_patch():
     patch_module.remove()
-    patch_module.stats.stale_clients_released = 0
     yield patch_module
     patch_module.remove()
 

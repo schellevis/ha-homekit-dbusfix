@@ -27,7 +27,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # the methods is not and happens on the loop. Register removal at once so
     # that a failed setup below does not leave aiohomekit patched.
     result = await hass.async_add_executor_job(patch.check)
-    patch.install(result)
+    result = patch.install(result)
     entry.async_on_unload(patch.remove)
 
     ir.async_delete_issue(hass, DOMAIN, "unsupported")

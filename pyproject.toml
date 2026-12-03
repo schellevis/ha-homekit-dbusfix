@@ -2,7 +2,9 @@
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
-testpaths = ["tests", "tests_ha"]
+testpaths = ["tests", "tests_ha"]  # tests_pr615 needs its own run (applies the patch for the whole session)
 
 [tool.ruff]
 line-length = 120
+# Unmodified third-party code from aiohomekit PR #615.
+extend-exclude = ["custom_components/homekit_dbusfix/pr615", "tests_pr615/test_controller_ble.py", "tests_pr615/test_controller_ble_lifecycle.py"]
