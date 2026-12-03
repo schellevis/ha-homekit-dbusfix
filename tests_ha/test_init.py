@@ -150,6 +150,10 @@ async def test_problem_when_bus_lost_after_working(hass: HomeAssistant) -> None:
     with patch.object(coordinator.counter, "async_sample", side_effect=DbusUnavailable("EOFError()")):
         await coordinator.async_refresh()
         await hass.async_block_till_done()
+        # A single failure after the bus worked is not an alarm yet.
+        assert _state(hass, "binary_sensor", entry, "status").state == "off"
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
     status = _state(hass, "binary_sensor", entry, "status")
     assert status.state == "on"
     assert "no longer be queried" in status.attributes["problem"]

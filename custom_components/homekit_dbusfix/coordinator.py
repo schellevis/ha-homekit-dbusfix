@@ -17,6 +17,9 @@ from .dbus_stats import DbusConnectionCounter, DbusLimitReached, DbusUnavailable
 _LOGGER = logging.getLogger(__name__)
 
 UPDATE_INTERVAL = timedelta(minutes=5)
+# After the bus has worked, this many failed samples in a row count as "lost"
+# (one timeout or hiccup should not raise an alarm).
+LOST_AFTER_FAILURES = 2
 
 
 @dataclass
@@ -41,6 +44,7 @@ class FixCoordinator(DataUpdateCoordinator[FixData]):
         self.result = result
         self.counter = DbusConnectionCounter()
         self._had_sample = False
+        self._failures = 0
 
     async def _async_update_data(self) -> FixData:
         process = same_user = None
@@ -50,13 +54,18 @@ class FixCoordinator(DataUpdateCoordinator[FixData]):
             sample = await self.counter.async_sample()
         except DbusUnavailable as err:
             error = str(err)
+            self._failures += 1
             if isinstance(err, DbusLimitReached):
                 lost = True
             elif not err.no_bus:
-                lost, unknown = self._had_sample, not self._had_sample
+                if self._had_sample:
+                    lost = self._failures >= LOST_AFTER_FAILURES
+                else:
+                    unknown = True
             _LOGGER.debug("Cannot count D-Bus connections: %s", err)
         else:
             self._had_sample = True
+            self._failures = 0
             process, same_user = sample.process, sample.same_user
         return FixData(
             status=self.result.status,

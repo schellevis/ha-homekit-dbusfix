@@ -39,8 +39,8 @@ Docker) too. The query uses one persistent connection, which is not counted;
 a sample is bounded to 30 seconds. If there is no system bus at all (no
 socket), the count sensors are unavailable and the status stays OK. If the bus
 exists but has never answered since startup, the status is *unknown*; if it
-stops answering after it had worked, or reports `LimitsExceeded`, the status
-is *Problem*.
+stops answering after it had worked (two samples in a row), or reports
+`LimitsExceeded`, the status is *Problem*.
 
 A useful automation: notify when `binary_sensor.homekit_ble_d_bus_leak_fix_status` turns on.
 
