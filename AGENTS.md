@@ -96,9 +96,11 @@ Geverifieerde versies:
     voor de per-user-telling);
   - **unknown** als de bus bestaat maar sinds de start nooit antwoordde;
   - **OK** als er helemaal geen system bus is (geen socket).
-- Wat dbus-daemon precies doet bij het bereiken van de limiet (fout bij auth,
-  bij `Hello`, of verbinding verbreken) is niet live geverifieerd; de code
-  vangt alle drie af.
+- Live geverifieerd (HA 2026.12.0-image, dbus-fast 5.2.0, dbus-daemon met
+  `max_connections_per_user` op 40): bij de limiet "slaagt" `connect()` en is
+  `unique_name` de fouttekst `The maximum number of active connections for UID 0
+  has been reached`. De integratie herkent dat en de status wordt Probleem;
+  na het vrijkomen van verbindingen herstelt de telling vanzelf.
 
 ## Harde regels
 
@@ -144,14 +146,17 @@ laadt de integratie in een echte HA-testinstantie. Draai ook met
 
 ## Bekende beperkingen en open punten
 
-- Niet getest tegen een echte dbus-daemon of echte BLE-clients (alles gemockt);
-  de eerste echte validatie is een HA-installatie met een HomeKit-BLE-apparaat.
+- Getest op een echte HA 2026.12.0-installatie (officiële image) met een echte
+  dbus-daemon: config flow, patch op aiohomekit 4.0.1, tellingen per proces en
+  per gebruiker, limietdetectie en herstel. Niet getest met echte BLE-clients;
+  de eerste echte validatie daarvan is een HA-installatie met een HomeKit-BLE-apparaat.
+- De drempel van 200 is absoluut: op een systeem met een lagere
+  `max_connections_per_user` dan ~200 waarschuwt alleen de limietdetectie.
 - CI test tegen de HA-versie van `pytest-homeassistant-custom-component`
   (nu 2026.10.x), niet tegen het minimum 2026.8.0.
 - GitHub schakelt geplande workflows uit na 60 dagen zonder activiteit; dan
   `compat.yml` opnieuw aanzetten onder Actions.
-- De drempel van 200 en de limiet van 256 zijn dbus-daemon-defaults; wat HA OS
-  precies afdwingt is niet geverifieerd.
+- De limiet van 256 is de dbus-daemon-default; wat HA OS precies afdwingt is niet geverifieerd.
 
 ## Geschiedenis
 
