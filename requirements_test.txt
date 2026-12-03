@@ -1,0 +1,3 @@
+# aiohomekit must be the version the HA release in use pins (homekit_controller/manifest.json).
+aiohomekit==4.0.1
+pytest-homeassistant-custom-component

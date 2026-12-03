@@ -1,0 +1,55 @@
+name: Compatibility with latest HA
+
+# Daily: install the aiohomekit version pinned by the newest stable HA release
+# and check what the patch would do with it. Fails (GitHub emails you) when
+# that aiohomekit is not verified, i.e. users of the newest HA get a
+# "fix not applied" repair. "Already fixed" is reported in the job summary
+# and means this integration can be retired.
+# The dev job warns early about the next HA release without failing.
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, dev]
+    continue-on-error: ${{ matrix.channel == 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Find aiohomekit version pinned by HA
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.channel }}" = stable ]; then
+            ref=$(gh api repos/home-assistant/core/releases/latest --jq .tag_name)
+          else
+            ref=dev
+          fi
+          req=$(gh api "repos/home-assistant/core/contents/homeassistant/components/homekit_controller/manifest.json?ref=$ref" \
+            --jq .content | base64 -d | jq -r '.requirements[] | select(startswith("aiohomekit"))')
+          echo "HA $ref pins $req" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "req=$req" >> "$GITHUB_OUTPUT"
+      - run: pip install "${{ steps.pin.outputs.req }}"
+      - name: Check patch status
+        run: |
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import importlib.util, sys
+          spec = importlib.util.spec_from_file_location("p", "custom_components/homekit_dbusfix/patch.py")
+          p = importlib.util.module_from_spec(spec); sys.modules["p"] = p; spec.loader.exec_module(p)
+          r = p.check()
+          print(f"Result: **{r.status}** (aiohomekit {r.version}) {r.reason}")
+          sys.exit(1 if r.status is p.PatchStatus.UNSUPPORTED else 0)
+          PY

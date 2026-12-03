@@ -1,0 +1,23 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "HomeKit BLE D-Bus leak fix",
+        "description": "Patches aiohomekit at runtime so HomeKit-over-Bluetooth sessions always release their system D-Bus connection. There is nothing to configure."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Already configured. Only a single configuration is possible."
+    }
+  },
+  "issues": {
+    "unsupported": {
+      "title": "HomeKit D-Bus leak fix not applied",
+      "description": "The installed aiohomekit ({version}) has not been verified for this fix, so it was left untouched: {reason}.\n\nCheck whether a newer release of this integration supports it, or whether the leak is fixed upstream."
+    },
+    "already_fixed": {
+      "title": "HomeKit D-Bus leak fix no longer needed",
+      "description": "aiohomekit {version} already contains the fix for the Bluetooth D-Bus connection leak. You can remove the HomeKit BLE D-Bus leak fix integration and uninstall it from HACS."
+    }
+  }
+}
