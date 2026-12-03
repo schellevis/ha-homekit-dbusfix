@@ -26,20 +26,21 @@ The integration adds one service device, *HomeKit BLE D-Bus leak fix*, with:
 
 | Entity | What it shows |
 |---|---|
-| `binary_sensor` **D-Bus leak fix** (problem) | **OK** when the fix is active and Home Assistant's D-Bus usage is healthy. **Problem** when the patch could not be applied (unverified aiohomekit) or when Home Assistant holds ≥ 200 system D-Bus connections (dbus-daemon's default per-user limit is 256). The `problem` attribute says which. |
-| `sensor` **D-Bus connections** | Number of system D-Bus connections held by the Home Assistant process, polled every 5 minutes. With the leak this keeps rising; with the fix it stays flat (typically a handful). Unavailable if the system bus can't be queried (`dbus_error` attribute on the binary sensor). |
-| `sensor` **Leaks prevented** | How often (since HA started) the patch disconnected a client the accessory had already dropped, i.e. a D-Bus connection that would have leaked without the fix. |
+| `binary_sensor.homekit_ble_d_bus_leak_fix_status` (problem) | **OK** when the fix is active and D-Bus usage is healthy. **Problem** when the patch is not applied (unverified aiohomekit), when Home Assistant's user holds ≥ 200 system D-Bus connections (dbus-daemon's default per-user limit is 256), or when the system bus refuses or stops answering after it had worked (typically: limit reached). The `problem` attribute says which. |
+| `sensor` **D-Bus connections** | System D-Bus connections held by the Home Assistant process, polled every 5 minutes. With the leak this keeps rising; with the fix it stays flat (typically a handful). |
+| `sensor` **D-Bus connections of user** | Same, for every process running as Home Assistant's user (on HA OS: root). This is what the per-user limit applies to. |
+| `sensor` **Stale clients released** | How often (since HA started) the patch called `disconnect()` on a client the accessory had already dropped. Each one that was a local BlueZ client would have leaked a D-Bus connection without the fix; clients on Bluetooth proxies are counted too, so treat it as an activity indicator. |
 | `sensor` **Patch status** (diagnostic) | `patched`, `already_fixed` or `unsupported`, with the aiohomekit version and reason as attributes. |
 
-The connection count asks dbus-daemon for the credentials of every connection
-(`ListNames` + `GetConnectionCredentials`) and counts those with Home
-Assistant's process ID, as dbus-daemon sees it. That works inside containers
-too. The query uses one persistent connection, which is not counted.
+The counts come from dbus-daemon itself (`ListNames` + `GetConnectionCredentials`),
+compared with the process ID and user ID that dbus-daemon reports for the
+integration's own query connection. That works inside containers (HA OS,
+Docker) too. The query uses one persistent connection, which is not counted;
+a sample is bounded to 30 seconds. If the system bus can't be reached at all
+(no Bluetooth via BlueZ), the count sensors are unavailable and the status
+stays OK.
 
-A useful automation: notify when `binary_sensor.…_d_bus_leak_fix` turns on.
-
-To uninstall: remove the integration under Devices & services, then remove it in HACS
-and restart. Your HomeKit configuration is not touched.
+A useful automation: notify when `binary_sensor.homekit_ble_d_bus_leak_fix_status` turns on.
 
 ## What it does
 
@@ -57,41 +58,50 @@ At startup it patches the installed `aiohomekit` in memory with the fix from
 Nothing is installed or written to disk; the core `homekit_controller`
 integration is not replaced.
 
-### Safety: only verified aiohomekit versions are patched
+### Safety: only verified aiohomekit sources are patched
 
-The patch only applies if the installed aiohomekit version is listed in
-`SUPPORTED_SOURCES` in [`patch.py`](custom_components/homekit_dbusfix/patch.py)
-**and** the source of every method it touches matches that release exactly
-(SHA-256). Otherwise nothing is changed and you get a repair notice:
+The patch only applies if the SHA-256 of the source of every method it touches
+matches a verified buggy release (`BUGGY_SOURCES` in
+[`patch.py`](custom_components/homekit_dbusfix/patch.py); currently aiohomekit
+4.0.0 and 4.0.1, i.e. HA 2026.8 and later). Missing methods, unreadable source
+or any other combination leave aiohomekit untouched. The integration only says
+the fix is no longer needed for sources verified to contain the complete fix
+(`FIXED_SOURCES`; currently the schellevis/aiohomekit fork, e.g. when combined
+with the home-assistant-dbusfix image).
 
 | Repair | Meaning |
 |---|---|
-| *HomeKit D-Bus leak fix not applied* | HA ships an aiohomekit version this release hasn't verified. Update this integration via HACS. |
-| *HomeKit D-Bus leak fix no longer needed* | The installed aiohomekit already contains the fix. Remove this integration. |
+| *HomeKit D-Bus leak fix not applied* | HA ships an aiohomekit this release hasn't verified (possibly one that already contains the fix). Update this integration via HACS. |
+| *HomeKit D-Bus leak fix no longer needed* | The installed aiohomekit is verified to contain the fix. Remove this integration. |
 
 ## Supporting a new aiohomekit version
 
 The `compat.yml` workflow checks daily which aiohomekit version the newest
 stable HA (and `dev`, as early warning) pins, and fails if it is not verified.
-To add a version:
+GitHub disables scheduled workflows after 60 days without repository activity;
+re-enable it under Actions when you get that email. To add a version:
 
 1. Diff `aiohomekit/controller/ble/pairing.py` and `discovery.py` against the
    previous version. If `_ensure_connected`, `_close_while_locked` or `_close`
    changed, re-check the patched copies in `patch.py`.
-2. Compute the fingerprints and add them to `SUPPORTED_SOURCES`:
+2. If the methods are still buggy and the patch still fits, add the
+   fingerprints to `BUGGY_SOURCES`. If upstream contains the **complete** fix
+   (both close paths and both stale-client replacements), add them to
+   `FIXED_SOURCES` instead. Compute them with:
    ```sh
    pip install aiohomekit==X.Y.Z
    python -c "import hashlib,inspect,textwrap; from aiohomekit.controller.ble.pairing import BlePairing as P; from aiohomekit.controller.ble.discovery import BleDiscovery as D
    for n,f in [('BlePairing._ensure_connected',P._ensure_connected),('BlePairing._close_while_locked',P._close_while_locked),('BleDiscovery._ensure_connected',D._ensure_connected),('BleDiscovery._close',D._close)]: print(n, hashlib.sha256(textwrap.dedent(inspect.getsource(f)).encode()).hexdigest())"
    ```
-3. Update `requirements_test.txt`, run the tests, bump `version` in `manifest.json`
-   and create a GitHub release (HACS offers releases as updates).
+3. Add the version to the test matrix in `validate.yml`, run the tests, bump
+   `version` in `manifest.json` and create a GitHub release (HACS offers
+   releases as updates).
 
 ## Development
 
 ```sh
 python3.14 -m venv .venv && .venv/bin/pip install -r requirements_test.txt
-.venv/bin/python -m pytest
+.venv/bin/python -m pytest   # optionally: pip install aiohomekit==4.0.0 and rerun
 ```
 
 `tests/` exercises the patch against the real aiohomekit (including a guard that
@@ -102,3 +112,8 @@ the unpatched version really leaks) and the D-Bus counter against a fake bus;
 
 Once an HA release ships an aiohomekit with the fix, the integration reports
 *no longer needed*. Remove it from HA and HACS, then archive this repository.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE). Contains code adapted from
+[aiohomekit](https://github.com/Jc2k/aiohomekit) (Apache-2.0), see [NOTICE](NOTICE).

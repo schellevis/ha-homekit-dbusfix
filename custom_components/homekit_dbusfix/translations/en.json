@@ -22,8 +22,8 @@
   },
   "entity": {
     "binary_sensor": {
-      "fix_problem": {
-        "name": "D-Bus leak fix"
+      "status": {
+        "name": "Status"
       }
     },
     "sensor": {
@@ -31,16 +31,20 @@
         "name": "D-Bus connections",
         "unit_of_measurement": "connections"
       },
-      "leaks_prevented": {
-        "name": "Leaks prevented",
+      "dbus_connections_user": {
+        "name": "D-Bus connections of user",
         "unit_of_measurement": "connections"
+      },
+      "stale_clients_released": {
+        "name": "Stale clients released",
+        "unit_of_measurement": "clients"
       },
       "patch_status": {
         "name": "Patch status",
         "state": {
           "patched": "Patched",
           "already_fixed": "Fixed upstream",
-          "unsupported": "Not applied (unsupported aiohomekit)"
+          "unsupported": "Not applied"
         }
       }
     }

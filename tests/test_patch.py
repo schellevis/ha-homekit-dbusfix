@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -48,7 +49,7 @@ def ble_discovery() -> BleDiscovery:
 def test_installed_version_is_supported(hk_patch) -> None:
     result = hk_patch.check()
     assert result.status is hk_patch.PatchStatus.PATCHED, result.reason
-    assert result.version == "4.0.1"
+    assert result.version in ("4.0.0", "4.0.1")
 
 
 def test_apply_is_idempotent_and_removable(hk_patch) -> None:
@@ -72,20 +73,32 @@ def test_apply_is_idempotent_and_removable(hk_patch) -> None:
     assert not hk_patch.is_applied()
 
 
-def test_unknown_version_is_not_patched(hk_patch) -> None:
-    with patch.object(hk_patch.importlib.metadata, "version", return_value="9.9.9"):
-        result = hk_patch.apply()
-    assert result.status is hk_patch.PatchStatus.UNSUPPORTED
-    assert "9.9.9" in result.reason
-    assert not hk_patch.is_applied()
-
-
 def test_changed_source_is_not_patched(hk_patch) -> None:
-    sources = {"4.0.1": dict(hk_patch.SUPPORTED_SOURCES["4.0.1"], **{"BleDiscovery._close": "0" * 64})}
-    with patch.object(hk_patch, "SUPPORTED_SOURCES", sources):
+    (prints,) = hk_patch.BUGGY_SOURCES
+    changed = (*prints[:3], "0" * 64)
+    with patch.object(hk_patch, "BUGGY_SOURCES", {changed: "test"}):
         result = hk_patch.apply()
     assert result.status is hk_patch.PatchStatus.UNSUPPORTED
     assert "BleDiscovery._close" in result.reason
+    assert not hk_patch.is_applied()
+
+
+def test_missing_method_is_unsupported(hk_patch, monkeypatch) -> None:
+    monkeypatch.delattr(BleDiscovery, "_close")
+    result = hk_patch.apply()
+    assert result.status is hk_patch.PatchStatus.UNSUPPORTED
+    assert "unexpected layout" in result.reason
+    assert not hk_patch.is_applied()
+
+
+def test_verified_fixed_source_is_already_fixed(hk_patch) -> None:
+    (prints,) = hk_patch.BUGGY_SOURCES
+    with (
+        patch.object(hk_patch, "BUGGY_SOURCES", {}),
+        patch.object(hk_patch, "FIXED_SOURCES", {prints: "pretend fixed"}),
+    ):
+        result = hk_patch.apply()
+    assert result.status is hk_patch.PatchStatus.ALREADY_FIXED
     assert not hk_patch.is_applied()
 
 
@@ -96,10 +109,12 @@ async def _fixed_close_while_locked(self) -> None:
     self.client = None
 
 
-def test_upstream_fix_is_detected(hk_patch) -> None:
+def test_unverified_partial_upstream_fix_is_unsupported(hk_patch) -> None:
+    """Only the close path fixed: must not tell users to uninstall."""
     with patch.object(BlePairing, "_close_while_locked", _fixed_close_while_locked):
         result = hk_patch.apply()
-    assert result.status is hk_patch.PatchStatus.ALREADY_FIXED
+    assert result.status is hk_patch.PatchStatus.UNSUPPORTED
+    assert "not been verified" in result.reason
     assert not hk_patch.is_applied()
 
 
@@ -126,7 +141,7 @@ async def test_close_disconnects_client_already_disconnected_by_accessory(hk_pat
 
     client.disconnect.assert_awaited_once()
     assert ble_pairing.client is None
-    assert hk_patch.stats.leaks_prevented == 1
+    assert hk_patch.stats.stale_clients_released == 1
 
 
 async def test_close_of_connected_client_is_not_counted(hk_patch, ble_pairing: BlePairing) -> None:
@@ -138,7 +153,7 @@ async def test_close_of_connected_client_is_not_counted(hk_patch, ble_pairing: B
     await ble_pairing.close()
 
     client.disconnect.assert_awaited_once()
-    assert hk_patch.stats.leaks_prevented == 0
+    assert hk_patch.stats.stale_clients_released == 0
 
 
 async def test_close_clears_client_when_dbus_connection_died(hk_patch, ble_pairing: BlePairing) -> None:
@@ -168,7 +183,7 @@ async def test_ensure_connected_releases_stale_client(hk_patch, ble_pairing: Ble
     stale_client.disconnect.assert_awaited_once()
     connect.assert_awaited_once()
     assert ble_pairing.client is new_client
-    assert hk_patch.stats.leaks_prevented == 1
+    assert hk_patch.stats.stale_clients_released == 1
 
 
 async def test_ensure_connected_survives_failing_release(hk_patch, ble_pairing: BlePairing) -> None:
@@ -196,7 +211,7 @@ async def test_ensure_connected_without_previous_client(hk_patch, ble_pairing: B
             assert await ble_pairing._ensure_connected() is True
 
     assert ble_pairing.client is new_client
-    assert hk_patch.stats.leaks_prevented == 0
+    assert hk_patch.stats.stale_clients_released == 0
 
 
 async def test_discovery_close_disconnects_already_disconnected_client(hk_patch, ble_discovery: BleDiscovery) -> None:
@@ -221,3 +236,35 @@ async def test_discovery_ensure_connected_releases_stale_client(hk_patch, ble_di
 
     stale_client.disconnect.assert_awaited_once()
     assert ble_discovery.client is new_client
+
+
+async def test_discovery_close_during_stale_release_closes_replacement(hk_patch, ble_discovery: BleDiscovery) -> None:
+    """Like the fork, discovery keeps the stale client until it is released.
+
+    A concurrent _close() that arrives meanwhile must not return early; it
+    queues on the lock and closes the replacement client.
+    """
+    hk_patch.apply()
+    release = asyncio.Event()
+    stale_client = _disconnected_client()
+
+    async def slow_disconnect() -> None:
+        await release.wait()
+
+    stale_client.disconnect.side_effect = slow_disconnect
+    new_client = AsyncMock()
+    new_client.is_connected = True
+    ble_discovery.client = stale_client
+
+    with patch.object(connection_mod, "retry_establish_connection", return_value=new_client):
+        connect = asyncio.create_task(ble_discovery._ensure_connected())
+        await asyncio.sleep(0)
+        assert ble_discovery.client is stale_client
+        close = asyncio.create_task(ble_discovery._close())
+        await asyncio.sleep(0)
+        release.set()
+        await connect
+        await close
+
+    new_client.disconnect.assert_awaited_once()
+    assert ble_discovery.client is None

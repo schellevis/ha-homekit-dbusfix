@@ -1,3 +1,7 @@
+# Portions of this file (the replacement close methods below) are adapted from
+# aiohomekit, Copyright 2022 aiohomekit team, licensed under the Apache License,
+# Version 2.0, and from the fix in schellevis/aiohomekit@c4faacb.
+# Modified to be applied at runtime. See LICENSE and NOTICE.
 """Runtime patch for the aiohomekit BLE D-Bus connection leak.
 
 aiohomekit only calls ``BleakClient.disconnect()`` when ``is_connected`` is
@@ -17,10 +21,13 @@ This module applies the fix from schellevis/aiohomekit@c4faacb at runtime:
   and ``discovery.py``: it is called with the owner's bound
   ``_async_disconnected`` callback while the owner's ``_connection_lock`` is
   held, at exactly the point where the upstream fix releases the old client.
+  The order of clearing ``client`` and awaiting ``disconnect()`` follows the
+  fork per module (pairing clears first, discovery clears afterwards).
 
 The patch is only applied when the source of every method it touches matches
-the aiohomekit release it was written against. Any other aiohomekit version
-is left alone. This module has no Home Assistant imports so that it can be
+a verified aiohomekit release (SHA-256 fingerprints). "Already fixed" is only
+reported for verified fixed sources. Anything else is left alone and reported
+as unsupported. This module has no Home Assistant imports so that it can be
 tested against aiohomekit directly.
 """
 
@@ -37,16 +44,34 @@ from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
 
-# SHA-256 of the dedented source of each method we depend on, per supported
-# aiohomekit version. Add a version only after checking that the methods are
-# unchanged in substance (and still buggy).
-SUPPORTED_SOURCES: dict[str, dict[str, str]] = {
-    "4.0.1": {
-        "BlePairing._ensure_connected": "c10e41634b18f84e20a78e8755ab493b0174168c1fb933eec754823757d31ad2",
-        "BlePairing._close_while_locked": "e51b0068327a8b27a1236af4bc8e4695a9ac990691dfdd0ec6145a2aa56a30e3",
-        "BleDiscovery._ensure_connected": "dce132b2b4a3db3e3cedad3e7669c2503b19ea647d6342ddd594f24b04057a2e",
-        "BleDiscovery._close": "95c5495891bd357064a1757fe4f4091af4617fa59c382f0a175800d8d107e690",
-    },
+METHODS = (
+    ("pairing", "BlePairing", "_ensure_connected"),
+    ("pairing", "BlePairing", "_close_while_locked"),
+    ("discovery", "BleDiscovery", "_ensure_connected"),
+    ("discovery", "BleDiscovery", "_close"),
+)
+
+# SHA-256 of the dedented source of each method in METHODS, in that order.
+# Buggy sources this patch was verified against (add only after reviewing the
+# diff of pairing.py/discovery.py; see README).
+BUGGY_SOURCES: dict[tuple[str, ...], str] = {
+    (
+        "c10e41634b18f84e20a78e8755ab493b0174168c1fb933eec754823757d31ad2",
+        "e51b0068327a8b27a1236af4bc8e4695a9ac990691dfdd0ec6145a2aa56a30e3",
+        "dce132b2b4a3db3e3cedad3e7669c2503b19ea647d6342ddd594f24b04057a2e",
+        "95c5495891bd357064a1757fe4f4091af4617fa59c382f0a175800d8d107e690",
+    ): "aiohomekit 4.0.0 / 4.0.1",
+}
+
+# Sources verified to contain the complete fix. Only these produce
+# ALREADY_FIXED (which tells users they can remove this integration).
+FIXED_SOURCES: dict[tuple[str, ...], str] = {
+    (
+        "89e951d8308e2badef1db6bff0ded21232a0cf9d1d7264bb53698df2be2359dc",
+        "480e2f7e19926493da76e5916d4229b579a38574f8cdebf89356c88656b26cd1",
+        "21dbd98936d50e05397326587da7491bfb08730c74bb5ce88d67bcf5fab6b77c",
+        "5ff076eb5dc11bca9ff395bb3ee0b0669395ba2466394e8e847e92c21b092186",
+    ): "schellevis/aiohomekit fork with c4faacb",
 }
 
 # The bug: disconnect() is skipped when the client is no longer connected.
@@ -54,7 +79,7 @@ _BUGGY_PATTERN = "not self.client.is_connected"
 
 
 class PatchStatus(enum.StrEnum):
-    """Outcome of :func:`apply`."""
+    """Outcome of :func:`check`."""
 
     PATCHED = "patched"
     ALREADY_FIXED = "already_fixed"
@@ -79,10 +104,12 @@ _state = _State()
 
 @dataclass
 class Stats:
-    # Clients that were already disconnected by the accessory but still held a
-    # D-Bus connection, and that the patch disconnected. Without the patch each
-    # of these would have leaked one system D-Bus connection.
-    leaks_prevented: int = 0
+    # Stale clients (already disconnected by the accessory, or replaced while
+    # disconnected) on which the patch called disconnect(). Without the patch
+    # each of these that was a local BlueZ client would have leaked one system
+    # D-Bus connection. Clients on Bluetooth proxies and clients that were
+    # already disconnected explicitly are counted too.
+    stale_clients_released: int = 0
 
 
 stats = Stats()
@@ -98,55 +125,52 @@ def is_applied() -> bool:
 
 
 def check() -> PatchResult:
-    """Decide whether the installed aiohomekit can (and needs to) be patched."""
+    """Decide whether the installed aiohomekit can (and needs to) be patched.
+
+    Blocking (imports, reads source files): run it in an executor.
+    """
     if _state.result is not None:
         return _state.result
     try:
         version = importlib.metadata.version("aiohomekit")
-        from aiohomekit.controller.ble.discovery import BleDiscovery
-        from aiohomekit.controller.ble.pairing import BlePairing
-    except Exception as err:  # noqa: BLE001 - anything here means "don't touch"
+        from aiohomekit.controller.ble import discovery, pairing
+    except Exception as err:  # noqa: BLE001 - anything here means "do not touch"
         return PatchResult(PatchStatus.UNSUPPORTED, None, f"cannot import aiohomekit BLE: {err!r}")
 
-    targets = {
-        "BlePairing._ensure_connected": BlePairing._ensure_connected,
-        "BlePairing._close_while_locked": BlePairing._close_while_locked,
-        "BleDiscovery._ensure_connected": BleDiscovery._ensure_connected,
-        "BleDiscovery._close": BleDiscovery._close,
-    }
+    modules = {"pairing": pairing, "discovery": discovery}
     try:
-        close_source = inspect.getsource(BlePairing._close_while_locked)
-        prints = {name: _fingerprint(func) for name, func in targets.items()}
-    except (OSError, TypeError) as err:
-        return PatchResult(PatchStatus.UNSUPPORTED, version, f"cannot read aiohomekit source: {err!r}")
+        funcs = [getattr(getattr(modules[mod], cls), meth) for mod, cls, meth in METHODS]
+        prints = tuple(_fingerprint(func) for func in funcs)
+        pairing_close_source = inspect.getsource(funcs[1])
+    except Exception as err:  # noqa: BLE001 - renamed classes/methods, missing source
+        return PatchResult(PatchStatus.UNSUPPORTED, version, f"aiohomekit {version} has an unexpected layout: {err!r}")
 
-    if _BUGGY_PATTERN not in close_source:
-        return PatchResult(
-            PatchStatus.ALREADY_FIXED,
-            version,
-            "BlePairing._close_while_locked no longer skips disconnect() for disconnected clients",
-        )
-
-    expected = SUPPORTED_SOURCES.get(version)
-    if expected is None:
-        return PatchResult(PatchStatus.UNSUPPORTED, version, f"aiohomekit {version} has not been verified")
-    changed = sorted(name for name, digest in expected.items() if prints[name] != digest)
-    if changed:
+    if prints in FIXED_SOURCES:
+        return PatchResult(PatchStatus.ALREADY_FIXED, version, f"verified fixed source ({FIXED_SOURCES[prints]})")
+    if prints in BUGGY_SOURCES:
+        return PatchResult(PatchStatus.PATCHED, version)
+    if _BUGGY_PATTERN not in pairing_close_source:
         return PatchResult(
             PatchStatus.UNSUPPORTED,
             version,
-            f"aiohomekit {version} source differs from the verified release in: {', '.join(changed)}",
+            f"aiohomekit {version} looks like it may contain the fix, but this has not been verified",
         )
-    return PatchResult(PatchStatus.PATCHED, version)
+    reason = f"aiohomekit {version} has not been verified"
+    if BUGGY_SOURCES:
+        reference = next(iter(BUGGY_SOURCES))
+        changed = [f"{cls}.{meth}" for (_, cls, meth), a, b in zip(METHODS, prints, reference, strict=True) if a != b]
+        reason += f" (differs from {BUGGY_SOURCES[reference]} in: {', '.join(changed)})"
+    return PatchResult(PatchStatus.UNSUPPORTED, version, reason)
 
 
-def apply() -> PatchResult:
-    """Apply the patch if it is safe to do so. Idempotent."""
-    if is_applied():
-        return check()
-    result = check()
-    if result.status is not PatchStatus.PATCHED:
-        return result
+def install(result: PatchResult) -> None:
+    """Install the patch after :func:`check` returned PATCHED. Idempotent.
+
+    Only swaps attributes on already-imported modules, so it is cheap and
+    meant to run on the event loop.
+    """
+    if result.status is not PatchStatus.PATCHED or is_applied():
+        return
 
     from aiohomekit.controller.ble import discovery as discovery_mod
     from aiohomekit.controller.ble import pairing as pairing_mod
@@ -154,19 +178,43 @@ def apply() -> PatchResult:
     from aiohomekit.controller.ble.pairing import BlePairing
     from bleak_retry_connector import BLEAK_RETRY_EXCEPTIONS
 
-    def _wrap_establish_connection(original: Any, module_logger: logging.Logger) -> Any:
+    def _owner_and_stale(disconnected_callback: Any) -> tuple[Any, Any]:
+        owner = getattr(disconnected_callback, "__self__", None)
+        return owner, getattr(owner, "client", None) if owner is not None else None
+
+    # Both wrappers are called from _ensure_connected with the owner's
+    # connection lock held, right after it found self.client not connected.
+    def _wrap_pairing(original: Any) -> Any:
         async def establish_connection(device, name, disconnected_callback, *args, **kwargs):
-            # Called from _ensure_connected with the owner's connection lock
-            # held, after it has seen that self.client is not connected.
-            owner = getattr(disconnected_callback, "__self__", None)
-            stale = getattr(owner, "client", None) if owner is not None else None
+            owner, stale = _owner_and_stale(disconnected_callback)
             if stale is not None:
+                # Fork: BlePairing._async_release_stale_client clears first.
                 owner.client = None
-                stats.leaks_prevented += 1
+                stats.stale_clients_released += 1
                 try:
                     await stale.disconnect()
                 except BLEAK_RETRY_EXCEPTIONS:
-                    module_logger.debug("%s: Failed to release stale connection", name)
+                    pairing_mod.logger.debug("%s: Failed to release stale connection", name)
+            return await original(device, name, disconnected_callback, *args, **kwargs)
+
+        establish_connection.__wrapped__ = original  # type: ignore[attr-defined]
+        return establish_connection
+
+    def _wrap_discovery(original: Any) -> Any:
+        async def establish_connection(device, name, disconnected_callback, *args, **kwargs):
+            owner, stale = _owner_and_stale(disconnected_callback)
+            if stale is not None:
+                # Fork: BleDiscovery._close_while_locked keeps the reference
+                # until the disconnect has finished.
+                stats.stale_clients_released += 1
+                try:
+                    await stale.disconnect()
+                except BLEAK_RETRY_EXCEPTIONS:
+                    discovery_mod.logger.debug(
+                        "%s: Failed to close connection, client may have already closed it", name
+                    )
+                finally:
+                    owner.client = None
             return await original(device, name, disconnected_callback, *args, **kwargs)
 
         establish_connection.__wrapped__ = original  # type: ignore[attr-defined]
@@ -178,7 +226,7 @@ def apply() -> PatchResult:
         # Always call disconnect, even if the accessory already closed the
         # connection: bleak only releases the D-Bus connection in disconnect().
         if not self.client.is_connected:
-            stats.leaks_prevented += 1
+            stats.stale_clients_released += 1
         try:
             await self.client.disconnect()
         except BLEAK_RETRY_EXCEPTIONS:
@@ -199,7 +247,7 @@ def apply() -> PatchResult:
                 return
             discovery_mod.logger.debug("%s: Disconnecting: %s", self.name, self.rssi)
             if not self.client.is_connected:
-                stats.leaks_prevented += 1
+                stats.stale_clients_released += 1
             try:
                 await self.client.disconnect()
             except BLEAK_RETRY_EXCEPTIONS:
@@ -211,25 +259,23 @@ def apply() -> PatchResult:
                 self.client = None
 
     replacements = [
-        (
-            pairing_mod,
-            "establish_connection",
-            _wrap_establish_connection(pairing_mod.establish_connection, pairing_mod.logger),
-        ),
-        (
-            discovery_mod,
-            "establish_connection",
-            _wrap_establish_connection(discovery_mod.establish_connection, discovery_mod.logger),
-        ),
+        (pairing_mod, "establish_connection", _wrap_pairing(pairing_mod.establish_connection)),
+        (discovery_mod, "establish_connection", _wrap_discovery(discovery_mod.establish_connection)),
         (BlePairing, "_close_while_locked", _pairing_close_while_locked),
         (BleDiscovery, "_close", _discovery_close),
     ]
     for target, attr, new in replacements:
-        _state.originals[(target, attr)] = target.__dict__[attr]
+        _state.originals[(target, attr)] = getattr(target, "__dict__", vars(target))[attr]
         setattr(target, attr, new)
     _state.result = result
 
     _LOGGER.info("Patched aiohomekit %s: BLE sessions now always release their D-Bus connection", result.version)
+
+
+def apply() -> PatchResult:
+    """check() + install(). Convenience for tests and scripts."""
+    result = check()
+    install(result)
     return result
 
 

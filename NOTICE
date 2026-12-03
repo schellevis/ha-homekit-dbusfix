@@ -1,0 +1,12 @@
+HomeKit BLE D-Bus leak fix
+Copyright 2026 Joost Schellevis
+
+This product includes code adapted from aiohomekit
+(https://github.com/Jc2k/aiohomekit), Copyright 2022 aiohomekit team,
+licensed under the Apache License, Version 2.0, and from the fix in
+https://github.com/schellevis/aiohomekit/commit/c4faacbb3a9a42ec8f3e2e6aca9eb22b619d297a.
+
+Modifications: the replacement close methods and the stale-client release in
+custom_components/homekit_dbusfix/patch.py are adapted from
+aiohomekit/controller/ble/pairing.py and discovery.py so that they can be
+installed at runtime on an unmodified aiohomekit.

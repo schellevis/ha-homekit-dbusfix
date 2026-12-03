@@ -12,9 +12,17 @@ voor de Docker-image in schellevis/home-assistant-dbusfix.
 
 - Patch **alleen** de methodes in `patch.py`; geen andere aiohomekit- of HA-gedrag aanpassen.
 - Nooit patchen zonder exacte bronvingerafdruk: elke nieuwe aiohomekit-versie
-  gaat via `SUPPORTED_SOURCES`, na handmatige diff van `pairing.py`/`discovery.py`.
+  gaat via `BUGGY_SOURCES`, na handmatige diff van `pairing.py`/`discovery.py`.
   Geen versie-wildcards of "best effort"-patches.
+- "Already fixed" alleen via `FIXED_SOURCES` (geverifieerd dat **alle** vier
+  paden gerepareerd zijn); nooit afleiden uit een heuristiek.
+- Volgorde van `client = None` t.o.v. `await disconnect()` volgt de fork per
+  module (pairing: eerst wissen; discovery: pas na de disconnect).
+- Patch installeren op de event loop, `check()` in de executor; `patch.remove`
+  direct na installatie registreren via `entry.async_on_unload`.
+- Aangepaste aiohomekit-code houdt de Apache-2.0-attributie (header `patch.py`, `NOTICE`).
 - Geen `requirements` in `manifest.json` (aiohomekit komt uit HA zelf).
+- `hacs.json` `homeassistant` = eerste HA-release met een aiohomekit uit `BUGGY_SOURCES` (nu 2026.8.0).
 - `patch.py` blijft vrij van Home Assistant-imports (wordt los getest en door `compat.yml` geladen).
 - Blokkerende I/O (bron lezen, imports) alleen via de executor.
 - De D-Bus-teller (`dbus_stats.py`) mag zelf nooit verbindingen lekken: één

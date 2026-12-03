@@ -3,9 +3,12 @@ name: Compatibility with latest HA
 # Daily: install the aiohomekit version pinned by the newest stable HA release
 # and check what the patch would do with it. Fails (GitHub emails you) when
 # that aiohomekit is not verified, i.e. users of the newest HA get a
-# "fix not applied" repair. "Already fixed" is reported in the job summary
-# and means this integration can be retired.
+# "fix not applied" repair. This includes an aiohomekit that looks fixed but
+# has not been verified yet: check it and add it to FIXED_SOURCES.
 # The dev job warns early about the next HA release without failing.
+#
+# Note: GitHub disables scheduled workflows after 60 days without repository
+# activity; re-enable it under Actions when you get that email.
 on:
   schedule:
     - cron: "23 5 * * *"
@@ -13,6 +16,10 @@ on:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash  # implies -eo pipefail
 
 jobs:
   check:
@@ -31,20 +38,29 @@ jobs:
         id: pin
         env:
           GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ matrix.channel }}
         run: |
           set -euo pipefail
-          if [ "${{ matrix.channel }}" = stable ]; then
+          if [ "$CHANNEL" = stable ]; then
             ref=$(gh api repos/home-assistant/core/releases/latest --jq .tag_name)
           else
             ref=dev
           fi
-          req=$(gh api "repos/home-assistant/core/contents/homeassistant/components/homekit_controller/manifest.json?ref=$ref" \
-            --jq .content | base64 -d | jq -r '.requirements[] | select(startswith("aiohomekit"))')
-          echo "HA $ref pins $req" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "req=$req" >> "$GITHUB_OUTPUT"
-      - run: pip install "${{ steps.pin.outputs.req }}"
+          reqs=$(gh api "repos/home-assistant/core/contents/homeassistant/components/homekit_controller/manifest.json?ref=$ref" \
+            --jq .content | base64 -d | jq -r '.requirements[] | select(test("^aiohomekit=="))')
+          if ! [[ "$reqs" =~ ^aiohomekit==[0-9A-Za-z.+-]+$ ]]; then
+            echo "Expected exactly one 'aiohomekit==X' requirement in HA $ref, got: '$reqs'" >&2
+            exit 1
+          fi
+          echo "HA $ref pins $reqs" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "req=$reqs" >> "$GITHUB_OUTPUT"
+      - name: Install pinned aiohomekit
+        env:
+          REQ: ${{ steps.pin.outputs.req }}
+        run: pip install "$REQ"
       - name: Check patch status
         run: |
+          set -euo pipefail
           python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import importlib.util, sys
           spec = importlib.util.spec_from_file_location("p", "custom_components/homekit_dbusfix/patch.py")
